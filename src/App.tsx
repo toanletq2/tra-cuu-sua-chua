@@ -1,14 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signOut, User } from 'firebase/auth';
 import {
+  ArrowLeft,
   Check,
+  ChevronDown,
+  ChevronRight,
   Clock,
   Copy,
-  Database,
-  LogOut,
   Phone,
   Search,
-  Settings,
   ShieldCheck,
   X,
 } from 'lucide-react';
@@ -17,6 +17,7 @@ import { AdminLogin } from './components/AdminLogin';
 import { CategoryPriceBlock } from './components/CategoryPriceBlock';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { QuickEditModal } from './components/QuickEditModal';
+import { loadCatalogCache, saveCatalogCache } from './lib/cache';
 import { getCategoryIcon, getCategoryTheme } from './lib/colors';
 import {
   buildLocalFallbackCatalog,
@@ -27,7 +28,6 @@ import {
   checkIsAdminUser,
   quickDeletePriceItem,
   quickUpdatePriceItem,
-  seedDefaultCatalogToFirestore,
   subscribeCategories,
   subscribePriceItems,
   subscribeStoreSettings,
@@ -38,6 +38,18 @@ import {
   searchPriceItems,
 } from './lib/parser';
 import { Category, PriceItem, StoreSettings } from './types';
+
+const POPULAR_SEARCH_MODELS = [
+  'iPhone 11',
+  '12 Pro Max',
+  '13 Pro Max',
+  '14 Pro Max',
+  'XS Max',
+  '6s',
+];
+
+const SEARCH_PAGE_SIZE = 30;
+const DEBOUNCE_MS = 150;
 
 function isAdminPath(): boolean {
   if (typeof window === 'undefined') return false;
@@ -67,16 +79,29 @@ function PriceLookupApp() {
   const [isAuthorizedAdmin, setIsAuthorizedAdmin] = useState(false);
   const [checkingAdmin, setCheckingAdmin] = useState(false);
 
-  // Firestore live data
-  const [dbSettings, setDbSettings] = useState<StoreSettings | null>(null);
-  const [dbCategories, setDbCategories] = useState<Category[]>([]);
-  const [dbItems, setDbItems] = useState<PriceItem[]>([]);
-  const [loadingCatalog, setLoadingCatalog] = useState(true);
+  // Stale-While-Revalidate: synchronously hydrate from localStorage on first render
+  const initialCache = useMemo(() => loadCatalogCache(), []);
+  const [dbSettings, setDbSettings] = useState<StoreSettings | null>(
+    () => initialCache?.settings ?? null
+  );
+  const [dbCategories, setDbCategories] = useState<Category[]>(
+    () => initialCache?.categories ?? []
+  );
+  const [dbItems, setDbItems] = useState<PriceItem[]>(
+    () => initialCache?.items ?? []
+  );
+  const [loadingCatalog, setLoadingCatalog] = useState<boolean>(
+    () => !(initialCache && initialCache.categories.length > 0)
+  );
+  const [serverSynced, setServerSynced] = useState(false);
   const [catalogError, setCatalogError] = useState<Error | null>(null);
 
-  // Public search & filter state
+  // Search-First state: activeCategoryId === null & empty query shows landing grid (not full list)
   const [searchQuery, setSearchQuery] = useState('');
-  const [activeCategoryId, setActiveCategoryId] = useState<string>('all');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
+  const [activeCategoryId, setActiveCategoryId] = useState<string | null>(null);
+  const [visibleLimit, setVisibleLimit] = useState<number>(SEARCH_PAGE_SIZE);
+
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [copiedCombined, setCopiedCombined] = useState(false);
 
@@ -85,7 +110,6 @@ function PriceLookupApp() {
     item: PriceItem;
     category: Category;
   } | null>(null);
-  const [seedingFromHome, setSeedingFromHome] = useState(false);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -103,6 +127,23 @@ function PriceLookupApp() {
       setToastMessage(null);
     }, 2400);
   }, []);
+
+  // Debounce typing by 150ms to prevent mobile frame drops while typing rapidly
+  useEffect(() => {
+    if (!searchQuery.trim()) {
+      setDebouncedQuery('');
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedQuery(searchQuery);
+    }, DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery]);
+
+  // Reset pagination limit whenever query or category changes
+  useEffect(() => {
+    setVisibleLimit(SEARCH_PAGE_SIZE);
+  }, [debouncedQuery, activeCategoryId]);
 
   // Browser route sync (/ and /admin)
   useEffect(() => {
@@ -155,7 +196,7 @@ function PriceLookupApp() {
     return () => unsubscribe();
   }, []);
 
-  // Public Firestore subscriptions (no login required to look up repair prices)
+  // Background revalidation with live Firestore subscriptions
   useEffect(() => {
     let loadedCats = false;
     let loadedItems = false;
@@ -163,6 +204,7 @@ function PriceLookupApp() {
     const markLoaded = () => {
       if (loadedCats && loadedItems) {
         setLoadingCatalog(false);
+        setServerSynced(true);
       }
     };
 
@@ -196,7 +238,19 @@ function PriceLookupApp() {
     };
   }, []);
 
-  // Local realistic sample fallback ONLY when Firestore has no categories yet
+  // Persist fresh Firestore snapshots to localStorage once synced
+  useEffect(() => {
+    if (!serverSynced) return;
+    if (dbCategories.length > 0) {
+      saveCatalogCache({
+        settings: dbSettings,
+        categories: dbCategories,
+        items: dbItems,
+      });
+    }
+  }, [serverSynced, dbSettings, dbCategories, dbItems]);
+
+  // Local sample fallback ONLY when Firestore (and cache) has no categories yet
   const fallbackCatalog = useMemo(() => buildLocalFallbackCatalog(), []);
   const hasFirestoreData = dbCategories.length > 0;
 
@@ -207,7 +261,7 @@ function PriceLookupApp() {
   const activeItems = hasFirestoreData ? dbItems : fallbackCatalog.items;
 
   useEffect(() => {
-    document.title = `Bảng Giá Sửa Chữa · ${activeSettings.shopName}`;
+    document.title = `Bảng Giá Sửa Chữa · ${sanitizeUniformText(activeSettings.shopName)}`;
   }, [activeSettings.shopName]);
 
   const categoriesMap = useMemo(() => {
@@ -219,21 +273,46 @@ function PriceLookupApp() {
   }, [activeCategories]);
 
   useEffect(() => {
-    if (activeCategoryId !== 'all' && !categoriesMap.has(activeCategoryId)) {
-      setActiveCategoryId('all');
+    if (activeCategoryId && !categoriesMap.has(activeCategoryId)) {
+      setActiveCategoryId(null);
     }
   }, [activeCategoryId, categoriesMap]);
 
-  // Instant smart search
-  const searchResults = useMemo(
-    () => searchPriceItems(activeItems, categoriesMap, searchQuery, activeCategoryId),
-    [activeItems, categoriesMap, searchQuery, activeCategoryId]
-  );
+  // Item count per category (used on landing category cards)
+  const totalCountByCategory = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const item of activeItems) {
+      counts.set(item.categoryId, (counts.get(item.categoryId) || 0) + 1);
+    }
+    return counts;
+  }, [activeItems]);
 
-  // Group matched items by Category so each service appears in its own distinct colored Card block
+  const isSearching = debouncedQuery.trim().length > 0;
+  const isShowingResults = isSearching || activeCategoryId !== null;
+
+  // Only compute search results when user is actively searching or selected a category
+  const searchResults = useMemo(() => {
+    if (!isShowingResults) return [];
+    const filterCatId = activeCategoryId ?? 'all';
+    return searchPriceItems(activeItems, categoriesMap, debouncedQuery, filterCatId);
+  }, [isShowingResults, activeItems, categoriesMap, debouncedQuery, activeCategoryId]);
+
+  // Slice to visibleLimit (max 30 initially during search, expandable via "Xem thêm")
+  const visibleResults = useMemo(() => {
+    if (!isSearching) {
+      return searchResults;
+    }
+    return searchResults.slice(0, visibleLimit);
+  }, [isSearching, searchResults, visibleLimit]);
+
+  const remainingResultsCount = isSearching
+    ? Math.max(0, searchResults.length - visibleResults.length)
+    : 0;
+
+  // Group visible results by Category into distinct colored blocks
   const groupedCategoryBlocks = useMemo(() => {
     const groups = new Map<string, { category: Category; items: PriceItem[] }>();
-    for (const entry of searchResults) {
+    for (const entry of visibleResults) {
       const existing = groups.get(entry.category.id);
       if (existing) {
         existing.items.push(entry.item);
@@ -249,17 +328,19 @@ function PriceLookupApp() {
         a.category.sortOrder - b.category.sortOrder ||
         a.category.name.localeCompare(b.category.name, 'vi')
     );
-  }, [searchResults]);
+  }, [visibleResults]);
 
-  const matchCountByCategory = useMemo(() => {
-    const allMatches = searchPriceItems(activeItems, categoriesMap, searchQuery, 'all');
+  // Match counts per category when searching (for quick filter pills above search results)
+  const searchMatchCountByCategory = useMemo(() => {
+    if (!isSearching) return null;
+    const allMatches = searchPriceItems(activeItems, categoriesMap, debouncedQuery, 'all');
     const counts = new Map<string, number>();
     counts.set('all', allMatches.length);
     for (const entry of allMatches) {
       counts.set(entry.category.id, (counts.get(entry.category.id) || 0) + 1);
     }
     return counts;
-  }, [activeItems, categoriesMap, searchQuery]);
+  }, [isSearching, activeItems, categoriesMap, debouncedQuery]);
 
   const latestUpdatedAt = useMemo(() => {
     const dates: number[] = [];
@@ -271,9 +352,25 @@ function PriceLookupApp() {
     return new Date(Math.max(...dates));
   }, [activeSettings, activeCategories]);
 
+  const handleQuickPickModel = (model: string) => {
+    setActiveCategoryId(null);
+    setSearchQuery(model);
+    setDebouncedQuery(model); // Instant display without waiting 150ms
+  };
+
+  const handleReturnToLanding = () => {
+    setSearchQuery('');
+    setDebouncedQuery('');
+    setActiveCategoryId(null);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   const handleCopyAllMatches = async () => {
     if (searchResults.length === 0) return;
-    const label = searchQuery.trim() || categoriesMap.get(activeCategoryId)?.name || 'Sửa chữa';
+    const label =
+      debouncedQuery.trim() ||
+      (activeCategoryId ? categoriesMap.get(activeCategoryId)?.name : '') ||
+      'Sửa chữa';
     const text = formatCombinedZaloQuote(
       searchResults,
       label,
@@ -298,22 +395,10 @@ function PriceLookupApp() {
     showToast('Đã đăng xuất quyền Quản trị');
   };
 
-  const handleSeedFromHome = async () => {
-    setSeedingFromHome(true);
-    try {
-      await seedDefaultCatalogToFirestore();
-      showToast('Đã lưu bảng giá mẫu lên hệ thống — bạn có thể sửa trực tiếp');
-    } catch {
-      showToast('Không thể khởi tạo dữ liệu mẫu. Vui lòng thử lại.');
-    } finally {
-      setSeedingFromHome(false);
-    }
-  };
-
   const handleOpenQuickEdit = (item: PriceItem, category: Category) => {
     if (!isLoggedInAdmin) return;
     if (!hasFirestoreData) {
-      showToast('Hãy bấm "Khởi tạo DB mẫu" trên thanh Quản trị để bắt đầu sửa trực tiếp');
+      showToast('Hãy vào trang Quản trị để khởi tạo bảng giá trước khi sửa trực tiếp');
       return;
     }
     setEditingTarget({ item, category });
@@ -389,7 +474,7 @@ function PriceLookupApp() {
           <div
             role="status"
             aria-live="polite"
-            className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl bg-slate-900 text-white text-sm font-medium shadow-lg whitespace-nowrap max-w-[92vw] truncate"
+            className="fixed bottom-5 right-4 sm:right-6 z-50 px-4 py-2.5 rounded-xl bg-slate-900 text-white text-sm font-medium shadow-lg whitespace-nowrap max-w-[92vw] truncate"
           >
             {toastMessage}
           </div>
@@ -398,51 +483,59 @@ function PriceLookupApp() {
     );
   }
 
-  // --- PUBLIC PRICE LOOKUP ROUTE ---
-  const isSearching = searchQuery.trim().length > 0;
-
+  // --- PUBLIC PRICE LOOKUP ROUTE (SEARCH-FIRST) ---
   return (
     <div className="min-h-screen bg-[#F4F6F8] flex flex-col">
       {/* Compact Sticky Header + Live Search */}
       <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200/90">
         <div className="max-w-7xl mx-auto px-4 sm:px-6">
-          {/* Top Bar Row */}
-          <div className="h-12 sm:h-14 flex items-center justify-between gap-4">
+          {/* Single-Row Top Bar */}
+          <div className="h-12 sm:h-14 flex items-center justify-between gap-2">
             <a
               href="/"
               onClick={(e) => {
                 e.preventDefault();
-                setSearchQuery('');
-                setActiveCategoryId('all');
+                handleReturnToLanding();
               }}
-              className="text-lg sm:text-xl font-extrabold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
+              className="text-base sm:text-xl font-extrabold tracking-tight text-slate-900 truncate min-w-0"
             >
               {sanitizeUniformText(activeSettings.shopName)}
             </a>
 
-            <div className="flex items-center gap-3 shrink-0">
+            <div className="flex items-center gap-2 sm:gap-3 shrink-0">
               {activeSettings.hotline && (
                 <a
                   href={`tel:${activeSettings.hotline.replace(/\s+/g, '')}`}
-                  className="hidden sm:inline-flex items-center gap-1.5 text-sm font-semibold text-slate-600 hover:text-blue-700 transition-colors whitespace-nowrap shrink-0 tabular-nums"
+                  className="hidden md:inline-flex items-center gap-1.5 text-sm font-semibold text-slate-600 hover:text-blue-700 transition-colors whitespace-nowrap shrink-0 tabular-nums"
                 >
                   <Phone className="w-3.5 h-3.5 text-blue-600" />
                   {activeSettings.hotline}
                 </a>
               )}
+
               <button
                 type="button"
                 onClick={() => navigateTo(true)}
-                aria-label="Đăng nhập quản trị"
-                className="inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-xl text-xs sm:text-sm font-semibold text-slate-700 hover:text-blue-700 hover:bg-blue-50/70 transition-colors whitespace-nowrap shrink-0"
+                aria-label="Mở trang quản trị"
+                className="inline-flex items-center gap-1.5 min-h-[38px] px-2.5 sm:px-3 rounded-lg text-xs sm:text-sm font-semibold text-slate-700 hover:text-blue-700 hover:bg-blue-50/70 transition-colors whitespace-nowrap shrink-0"
               >
-                <ShieldCheck className="w-4 h-4 text-blue-600" />
+                <ShieldCheck className="w-4 h-4 text-blue-600 shrink-0" />
                 <span>Quản trị</span>
               </button>
+
+              {isLoggedInAdmin && (
+                <button
+                  type="button"
+                  onClick={handleAdminSignOut}
+                  className="text-xs font-medium text-slate-500 hover:text-rose-600 transition-colors whitespace-nowrap shrink-0 px-1 py-1.5"
+                >
+                  Đăng xuất
+                </button>
+              )}
             </div>
           </div>
 
-          {/* Live Search Bar */}
+          {/* Prominent Live Search Bar */}
           <div className="pb-2.5">
             <div className="relative">
               <Search
@@ -454,15 +547,16 @@ function PriceLookupApp() {
                 type="search"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Tìm nhanh tên máy... VD: 12 pm, 6s, 11 pro, pin"
+                placeholder="Nhập tên máy cần tra giá... VD: 12 pm, 6s, 11 pro"
                 aria-label="Tìm kiếm giá sửa chữa điện thoại"
-                className="w-full min-h-[46px] pl-11 pr-11 rounded-xl border border-slate-300 bg-[#F4F6F8]/80 focus:bg-white text-base font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-colors"
+                className="w-full min-h-[48px] pl-11 pr-11 rounded-xl border border-slate-300 bg-[#F4F6F8]/80 focus:bg-white text-base font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-colors"
               />
               {searchQuery && (
                 <button
                   type="button"
                   onClick={() => {
                     setSearchQuery('');
+                    setDebouncedQuery('');
                     searchInputRef.current?.focus();
                   }}
                   aria-label="Xóa từ khóa tìm kiếm"
@@ -476,250 +570,295 @@ function PriceLookupApp() {
         </div>
       </header>
 
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 pt-3 pb-10">
-        {/* Slim Admin Notice Bar (Strictly visible ONLY to logged-in authorized Admin) */}
-        {isLoggedInAdmin && (
-          <div className="mb-3 px-3.5 py-2 rounded-[12px] bg-blue-50 border border-blue-200/90 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm">
-            <div className="flex items-center gap-2 text-blue-900 font-semibold min-w-0">
-              <ShieldCheck className="w-4 h-4 text-blue-600 shrink-0" />
-              <span className="truncate">
-                Đang đăng nhập quyền Quản trị — Có thể sửa giá trực tiếp
-              </span>
-            </div>
-            <div className="flex items-center gap-1.5 shrink-0">
-              {!hasFirestoreData && (
-                <button
-                  type="button"
-                  disabled={seedingFromHome}
-                  onClick={handleSeedFromHome}
-                  className="inline-flex items-center gap-1.5 min-h-[34px] px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold transition-colors whitespace-nowrap"
-                >
-                  <Database className="w-3.5 h-3.5" />
-                  {seedingFromHome ? 'Đang tạo...' : 'Khởi tạo DB mẫu'}
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => navigateTo(true)}
-                className="inline-flex items-center gap-1.5 min-h-[34px] px-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition-colors whitespace-nowrap"
-              >
-                <Settings className="w-3.5 h-3.5" />
-                Trang Quản trị
-              </button>
-              <button
-                type="button"
-                onClick={handleAdminSignOut}
-                className="inline-flex items-center gap-1.5 min-h-[34px] px-2.5 rounded-lg bg-white border border-blue-200 text-slate-700 hover:bg-rose-50 hover:border-rose-200 hover:text-rose-700 text-xs font-semibold transition-colors whitespace-nowrap"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                Đăng xuất
-              </button>
-            </div>
-          </div>
-        )}
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 pt-4 pb-10">
+        {!isShowingResults ? (
+          /* ================= SEARCH-FIRST LANDING VIEW ================= */
+          <div className="space-y-6">
+            {/* Popular Quick-Search Model Suggestions */}
+            <section aria-label="Gợi ý dòng máy phổ biến">
+              <div className="text-xs font-bold text-slate-500 mb-2.5">
+                Tra nhanh dòng máy phổ biến
+              </div>
+              <div className="flex items-center gap-2 overflow-x-auto no-scrollbar -mx-4 px-4 sm:mx-0 sm:px-0 sm:flex-wrap pb-1">
+                {POPULAR_SEARCH_MODELS.map((model) => (
+                  <button
+                    key={model}
+                    type="button"
+                    onClick={() => handleQuickPickModel(model)}
+                    className="inline-flex items-center min-h-[38px] px-3.5 rounded-full bg-white border border-slate-200/90 text-sm font-semibold text-slate-700 hover:border-blue-400 hover:text-blue-700 hover:bg-blue-50/50 active:scale-[0.97] transition-colors whitespace-nowrap shrink-0 shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
+                  >
+                    {model}
+                  </button>
+                ))}
+              </div>
+            </section>
 
-        {/* Horizontal Category Filter Tabs with fixed Category Icons */}
-        <nav
-          aria-label="Lọc theo danh mục dịch vụ"
-          className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-3 -mx-4 px-4 sm:mx-0 sm:px-0"
-        >
-          <button
-            type="button"
-            onClick={() => setActiveCategoryId('all')}
-            className={`inline-flex items-center gap-1.5 min-h-[42px] px-3.5 rounded-xl text-sm font-semibold transition-colors whitespace-nowrap shrink-0 active:scale-[0.98] ${
-              activeCategoryId === 'all'
-                ? 'bg-blue-600 text-white shadow-xs'
-                : 'bg-white border border-slate-200 text-slate-700 hover:border-blue-300 hover:text-blue-700'
-            }`}
-          >
-            <span>Tất cả</span>
-            <span
-              className={`text-xs tabular-nums ${
-                activeCategoryId === 'all' ? 'text-blue-100' : 'text-slate-400'
-              }`}
-            >
-              {matchCountByCategory.get('all') ?? 0}
-            </span>
-          </button>
-
-          {activeCategories.map((cat) => {
-            const isActive = activeCategoryId === cat.id;
-            const theme = getCategoryTheme(cat.color);
-            const Icon = getCategoryIcon(cat.name);
-            const count = matchCountByCategory.get(cat.id) ?? 0;
-
-            return (
-              <button
-                key={cat.id}
-                type="button"
-                onClick={() => setActiveCategoryId(cat.id)}
-                className={`inline-flex items-center gap-1.5 min-h-[42px] px-3.5 rounded-xl text-sm font-semibold transition-colors whitespace-nowrap shrink-0 active:scale-[0.98] ${
-                  isActive
-                    ? `${theme.tabActiveBg} ${theme.tabActiveText} shadow-xs`
-                    : 'bg-white border border-slate-200 text-slate-700 hover:border-slate-300'
-                }`}
-              >
-                <Icon
-                  className={`w-3.5 h-3.5 shrink-0 ${
-                    isActive ? 'text-white' : theme.badgeText
-                  }`}
-                  aria-hidden="true"
-                />
-                <span>{sanitizeUniformText(cat.name)}</span>
-                <span
-                  className={`text-xs tabular-nums ${
-                    isActive ? 'text-white/80' : 'text-slate-400'
-                  }`}
-                >
-                  {count}
+            {/* Large Category Cards Grid */}
+            <section aria-label="Danh mục dịch vụ sửa chữa">
+              <div className="flex items-baseline justify-between gap-2 mb-3">
+                <h1 className="text-sm sm:text-base font-extrabold text-slate-900">
+                  Chọn danh mục dịch vụ
+                </h1>
+                <span className="text-xs font-medium text-slate-500 tabular-nums">
+                  {activeCategories.length} danh mục · {activeItems.length} mức giá
                 </span>
-              </button>
-            );
-          })}
-        </nav>
+              </div>
 
-        {/* Results Summary & Quick Combined Quote Copy */}
-        <div className="flex flex-wrap items-center justify-between gap-2 py-2 mb-2">
-          <div className="text-xs sm:text-sm text-slate-600 flex items-center flex-wrap gap-x-2 gap-y-1">
-            <span>
-              Hiển thị{' '}
-              <strong className="text-slate-900 tabular-nums">
-                {searchResults.length}
-              </strong>{' '}
-              mục giá trong{' '}
-              <strong className="text-slate-900 tabular-nums">
-                {groupedCategoryBlocks.length}
-              </strong>{' '}
-              danh mục
-            </span>
-            {isSearching && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span>
-                  Từ khóa: <strong className="text-blue-700">"{searchQuery.trim()}"</strong>
-                </span>
-              </>
-            )}
-            {!hasFirestoreData && !loadingCatalog && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="text-slate-500">Bảng giá mẫu minh họa</span>
-              </>
-            )}
-          </div>
-
-          {isSearching && searchResults.length >= 2 && (
-            <button
-              type="button"
-              onClick={handleCopyAllMatches}
-              className={`inline-flex items-center gap-1.5 min-h-[38px] px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                copiedCombined
-                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                  : 'bg-white border border-blue-200 text-blue-700 hover:bg-blue-50'
-              }`}
-            >
-              {copiedCombined ? (
-                <>
-                  <Check className="w-3.5 h-3.5" />
-                  Đã copy tổng hợp
-                </>
-              ) : (
-                <>
-                  <Copy className="w-3.5 h-3.5" />
-                  Copy báo giá tổng hợp
-                </>
-              )}
-            </button>
-          )}
-        </div>
-
-        {/* Loading State */}
-        {loadingCatalog ? (
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            {Array.from({ length: 4 }).map((_, i) => (
-              <div
-                key={i}
-                className="bg-white rounded-[12px] border border-slate-200/85 border-l-4 border-l-slate-300 overflow-hidden animate-pulse"
-              >
-                <div className="px-4 py-3 bg-slate-50 border-b border-slate-100 flex items-center gap-2.5">
-                  <div className="w-8 h-8 rounded-lg bg-slate-200" />
-                  <div className="h-5 w-28 bg-slate-200 rounded-md" />
-                </div>
-                <div className="divide-y divide-gray-100">
-                  {Array.from({ length: 3 }).map((__, r) => (
-                    <div key={r} className="px-4 py-3 flex items-center justify-between gap-3">
-                      <div className="space-y-2 flex-1">
-                        <div className="h-4 w-2/3 bg-slate-100 rounded" />
-                        <div className="flex gap-1.5">
-                          <div className="h-6 w-16 bg-slate-100 rounded-full" />
-                          <div className="h-6 w-20 bg-slate-100 rounded-full" />
-                        </div>
-                      </div>
-                      <div className="w-9 h-9 bg-slate-100 rounded-lg shrink-0" />
+              {loadingCatalog ? (
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 sm:gap-4">
+                  {Array.from({ length: 6 }).map((_, i) => (
+                    <div
+                      key={i}
+                      className="bg-white rounded-[12px] border border-slate-200/85 border-l-4 border-l-slate-300 p-4 space-y-3 animate-pulse"
+                    >
+                      <div className="w-10 h-10 rounded-xl bg-slate-100" />
+                      <div className="h-5 w-24 bg-slate-100 rounded" />
+                      <div className="h-3.5 w-16 bg-slate-100 rounded" />
                     </div>
                   ))}
                 </div>
-              </div>
-            ))}
-          </div>
-        ) : groupedCategoryBlocks.length === 0 ? (
-          /* Empty State */
-          <div className="bg-white rounded-[12px] border border-slate-200 p-8 sm:p-10 text-center max-w-lg mx-auto mt-6">
-            <div className="w-12 h-12 rounded-xl bg-slate-100 text-slate-400 flex items-center justify-center mx-auto mb-3">
-              <Search className="w-6 h-6" />
-            </div>
-            <h2 className="text-base font-bold text-slate-900">
-              Không tìm thấy kết quả phù hợp
-            </h2>
-            <p className="text-sm text-slate-600 mt-1.5 leading-relaxed">
-              Thử nhập ngắn gọn hơn như <strong className="text-slate-900">12 pm</strong>,{' '}
-              <strong className="text-slate-900">6s</strong>,{' '}
-              <strong className="text-slate-900">11 pro</strong> hoặc chọn tab{' '}
-              <strong className="text-slate-900">Tất cả</strong> để tìm trên mọi dịch vụ.
-            </p>
-            <div className="mt-5 flex items-center justify-center gap-2.5 flex-wrap">
-              {activeCategoryId !== 'all' && (
-                <button
-                  type="button"
-                  onClick={() => setActiveCategoryId('all')}
-                  className="min-h-[42px] px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold transition-colors"
-                >
-                  Tìm trên tất cả danh mục
-                </button>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 sm:gap-4">
+                  {activeCategories.map((cat) => {
+                    const theme = getCategoryTheme(cat.color);
+                    const Icon = getCategoryIcon(cat.name);
+                    const count = totalCountByCategory.get(cat.id) ?? cat.itemCount ?? 0;
+
+                    return (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        onClick={() => setActiveCategoryId(cat.id)}
+                        className={`group bg-white rounded-[12px] border border-slate-200/85 border-l-4 ${theme.borderLeft} p-4 text-left hover:border-blue-300 hover:shadow-sm active:scale-[0.98] transition-all flex flex-col justify-between min-h-[120px] shadow-[0_1px_2px_rgba(15,23,42,0.04)]`}
+                      >
+                        <div className="flex items-center justify-between gap-2 w-full">
+                          <span
+                            className={`w-10 h-10 rounded-xl ${theme.iconBg} ${theme.iconText} flex items-center justify-center shrink-0 shadow-2xs`}
+                            aria-hidden="true"
+                          >
+                            <Icon className="w-5 h-5" />
+                          </span>
+                          <ChevronRight className="w-4 h-4 text-slate-300 group-hover:text-blue-600 transition-colors shrink-0" />
+                        </div>
+
+                        <div className="mt-3">
+                          <div className="text-[15px] sm:text-base font-extrabold text-slate-900 leading-snug">
+                            {sanitizeUniformText(cat.name)}
+                          </div>
+                          <div className="text-xs font-semibold text-slate-500 tabular-nums mt-0.5">
+                            {count} dòng máy
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
               )}
+            </section>
+          </div>
+        ) : (
+          /* ================= ACTIVE SEARCH / CATEGORY RESULTS VIEW ================= */
+          <div>
+            {/* Back Button + Horizontal Quick Category Switcher */}
+            <nav
+              aria-label="Điều hướng danh mục"
+              className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-3 -mx-4 px-4 sm:mx-0 sm:px-0"
+            >
+              <button
+                type="button"
+                onClick={handleReturnToLanding}
+                className="inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-xl bg-white border border-slate-200 text-sm font-semibold text-slate-700 hover:border-blue-300 hover:text-blue-700 transition-colors whitespace-nowrap shrink-0 active:scale-[0.98]"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                <span>Quay lại</span>
+              </button>
+
               {isSearching && (
                 <button
                   type="button"
-                  onClick={() => {
-                    setSearchQuery('');
-                    searchInputRef.current?.focus();
-                  }}
-                  className="min-h-[42px] px-4 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 text-sm font-semibold transition-colors"
+                  onClick={() => setActiveCategoryId(null)}
+                  className={`inline-flex items-center gap-1.5 min-h-[40px] px-3.5 rounded-xl text-sm font-semibold transition-colors whitespace-nowrap shrink-0 active:scale-[0.98] ${
+                    activeCategoryId === null
+                      ? 'bg-blue-600 text-white shadow-xs'
+                      : 'bg-white border border-slate-200 text-slate-700 hover:border-blue-300 hover:text-blue-700'
+                  }`}
                 >
-                  Xóa từ khóa
+                  <span>Tất cả</span>
+                  <span
+                    className={`text-xs tabular-nums ${
+                      activeCategoryId === null ? 'text-blue-100' : 'text-slate-400'
+                    }`}
+                  >
+                    {searchMatchCountByCategory?.get('all') ?? 0}
+                  </span>
+                </button>
+              )}
+
+              {activeCategories.map((cat) => {
+                const isActive = activeCategoryId === cat.id;
+                const theme = getCategoryTheme(cat.color);
+                const Icon = getCategoryIcon(cat.name);
+                const count = isSearching
+                  ? (searchMatchCountByCategory?.get(cat.id) ?? 0)
+                  : (totalCountByCategory.get(cat.id) ?? cat.itemCount ?? 0);
+
+                // During search, hide categories with 0 matches unless currently selected
+                if (isSearching && count === 0 && !isActive) return null;
+
+                return (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => setActiveCategoryId(cat.id)}
+                    className={`inline-flex items-center gap-1.5 min-h-[40px] px-3.5 rounded-xl text-sm font-semibold transition-colors whitespace-nowrap shrink-0 active:scale-[0.98] ${
+                      isActive
+                        ? `${theme.tabActiveBg} ${theme.tabActiveText} shadow-xs`
+                        : 'bg-white border border-slate-200 text-slate-700 hover:border-slate-300'
+                    }`}
+                  >
+                    <Icon
+                      className={`w-3.5 h-3.5 shrink-0 ${
+                        isActive ? 'text-white' : theme.badgeText
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <span>{sanitizeUniformText(cat.name)}</span>
+                    <span
+                      className={`text-xs tabular-nums ${
+                        isActive ? 'text-white/80' : 'text-slate-400'
+                      }`}
+                    >
+                      {count}
+                    </span>
+                  </button>
+                );
+              })}
+            </nav>
+
+            {/* Results Summary & Quick Combined Quote Copy */}
+            <div className="flex flex-wrap items-center justify-between gap-2 py-2 mb-2">
+              <div className="text-xs sm:text-sm text-slate-600 flex items-center flex-wrap gap-x-2 gap-y-1">
+                <span>
+                  Tìm thấy{' '}
+                  <strong className="text-slate-900 tabular-nums">
+                    {searchResults.length}
+                  </strong>{' '}
+                  mục giá
+                  {isSearching && visibleResults.length < searchResults.length && (
+                    <span className="text-slate-500">
+                      {' '}
+                      (đang hiện {visibleResults.length})
+                    </span>
+                  )}
+                </span>
+                {isSearching && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>
+                      Từ khóa:{' '}
+                      <strong className="text-blue-700">"{debouncedQuery.trim()}"</strong>
+                    </span>
+                  </>
+                )}
+              </div>
+
+              {isSearching && searchResults.length >= 2 && (
+                <button
+                  type="button"
+                  onClick={handleCopyAllMatches}
+                  className={`inline-flex items-center gap-1.5 min-h-[38px] px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    copiedCombined
+                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                      : 'bg-white border border-blue-200 text-blue-700 hover:bg-blue-50'
+                  }`}
+                >
+                  {copiedCombined ? (
+                    <>
+                      <Check className="w-3.5 h-3.5" />
+                      Đã copy tổng hợp
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      Copy báo giá tổng hợp
+                    </>
+                  )}
                 </button>
               )}
             </div>
-          </div>
-        ) : (
-          /* Grouped Category Blocks Grid (16px gap-4 between cards) */
-          <div
-            className={`grid grid-cols-1 gap-4 items-start ${
-              groupedCategoryBlocks.length > 1 ? 'lg:grid-cols-2' : ''
-            }`}
-          >
-            {groupedCategoryBlocks.map(({ category, items }) => (
-              <CategoryPriceBlock
-                key={category.id}
-                category={category}
-                items={items}
-                shopName={activeSettings.shopName}
-                zaloFooter={activeSettings.zaloFooter}
-                isAdmin={isLoggedInAdmin}
-                onQuickEdit={handleOpenQuickEdit}
-                onCopied={showToast}
-              />
-            ))}
+
+            {groupedCategoryBlocks.length === 0 ? (
+              /* Empty State */
+              <div className="bg-white rounded-[12px] border border-slate-200 p-8 sm:p-10 text-center max-w-lg mx-auto mt-6">
+                <div className="w-12 h-12 rounded-xl bg-slate-100 text-slate-400 flex items-center justify-center mx-auto mb-3">
+                  <Search className="w-6 h-6" />
+                </div>
+                <h2 className="text-base font-bold text-slate-900">
+                  Không tìm thấy kết quả phù hợp
+                </h2>
+                <p className="text-sm text-slate-600 mt-1.5 leading-relaxed">
+                  Thử nhập ngắn gọn hơn như <strong className="text-slate-900">12 pm</strong>,{' '}
+                  <strong className="text-slate-900">6s</strong>,{' '}
+                  <strong className="text-slate-900">11 pro</strong> hoặc quay lại chọn danh mục.
+                </p>
+                <div className="mt-5 flex items-center justify-center gap-2.5 flex-wrap">
+                  {activeCategoryId !== null && isSearching && (
+                    <button
+                      type="button"
+                      onClick={() => setActiveCategoryId(null)}
+                      className="min-h-[42px] px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold transition-colors"
+                    >
+                      Tìm trên tất cả danh mục
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleReturnToLanding}
+                    className="min-h-[42px] px-4 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 text-sm font-semibold transition-colors"
+                  >
+                    Quay lại trang chủ
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <>
+                {/* Grouped Category Blocks Grid (16px gap-4 between cards) */}
+                <div
+                  className={`grid grid-cols-1 gap-4 items-start ${
+                    groupedCategoryBlocks.length > 1 ? 'lg:grid-cols-2' : ''
+                  }`}
+                >
+                  {groupedCategoryBlocks.map(({ category, items }) => (
+                    <CategoryPriceBlock
+                      key={category.id}
+                      category={category}
+                      items={items}
+                      shopName={activeSettings.shopName}
+                      zaloFooter={activeSettings.zaloFooter}
+                      isAdmin={isLoggedInAdmin}
+                      onQuickEdit={handleOpenQuickEdit}
+                      onCopied={showToast}
+                    />
+                  ))}
+                </div>
+
+                {/* Load More Button when Search Results > 30 */}
+                {remainingResultsCount > 0 && (
+                  <div className="mt-6 flex justify-center">
+                    <button
+                      type="button"
+                      onClick={() => setVisibleLimit((prev) => prev + SEARCH_PAGE_SIZE)}
+                      className="inline-flex items-center justify-center gap-2 min-h-[46px] px-6 rounded-xl bg-white border border-slate-300 hover:border-blue-400 hover:text-blue-700 text-slate-800 text-sm font-bold transition-colors shadow-2xs active:scale-[0.98]"
+                    >
+                      <ChevronDown className="w-4 h-4" />
+                      <span>
+                        Xem thêm ({remainingResultsCount} kết quả còn lại)
+                      </span>
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
           </div>
         )}
       </main>
@@ -737,7 +876,9 @@ function PriceLookupApp() {
             </span>
           </div>
           <div className="flex items-center gap-2">
-            <span className="font-semibold text-slate-700">{activeSettings.shopName}</span>
+            <span className="font-semibold text-slate-700">
+              {sanitizeUniformText(activeSettings.shopName)}
+            </span>
             {activeSettings.hotline && (
               <>
                 <span aria-hidden="true">·</span>
