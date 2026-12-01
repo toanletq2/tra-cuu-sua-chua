@@ -83,6 +83,59 @@ service cloud.firestore {
         && data.updatedBy is string && isValidId(data.updatedBy) && data.updatedBy == request.auth.uid;
     }
 
+    function isValidWholesaleBrand(brand) {
+      return brand in ['iPhone', 'Samsung', 'Oppo', 'Xiaomi', 'Realme', 'Vivo', 'Khác'];
+    }
+
+    function isValidWholesaleSupplier(data) {
+      return data.keys().hasAll(['name', 'note', 'sortOrder', 'rawText', 'itemCount', 'createdAt', 'updatedAt', 'updatedBy'])
+        && data.keys().hasOnly(['name', 'note', 'sortOrder', 'rawText', 'itemCount', 'batteryRawText', 'batteryItemCount', 'screenUpdatedAt', 'batteryUpdatedAt', 'createdAt', 'updatedAt', 'updatedBy'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.note is string && data.note.size() >= 0 && data.note.size() <= 160
+        && data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 999
+        && data.rawText is string && data.rawText.size() >= 0 && data.rawText.size() <= 50000
+        && data.itemCount is number && data.itemCount >= 0 && data.itemCount <= 2000
+        && (!('batteryRawText' in data) || (data.batteryRawText is string && data.batteryRawText.size() >= 0 && data.batteryRawText.size() <= 50000))
+        && (!('batteryItemCount' in data) || (data.batteryItemCount is number && data.batteryItemCount >= 0 && data.batteryItemCount <= 2000))
+        && (!('screenUpdatedAt' in data) || data.screenUpdatedAt is timestamp)
+        && (!('batteryUpdatedAt' in data) || data.batteryUpdatedAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp && data.updatedAt == request.time
+        && data.updatedBy is string && isValidId(data.updatedBy) && data.updatedBy == request.auth.uid;
+    }
+
+    function isValidWholesaleEntry(entry) {
+      return entry is map
+        && entry.keys().hasAll(['amount', 'displayPrice', 'label', 'grade'])
+        && entry.keys().hasOnly(['amount', 'displayPrice', 'label', 'grade'])
+        && entry.amount is number && entry.amount > 0 && entry.amount <= 100000000
+        && entry.displayPrice is string && entry.displayPrice.size() >= 1 && entry.displayPrice.size() <= 30
+        && entry.label is string && entry.label.size() >= 1 && entry.label.size() <= 40
+        && entry.grade is string && entry.grade in ['lcd', 'oled', 'zin', 'other', 'bat_std', 'bat_dlc'];
+    }
+
+    function isValidWholesaleItem(data) {
+      return data.keys().hasAll(['supplierId', 'brand', 'brands', 'primaryModel', 'displayModel', 'sharedModels', 'groupName', 'priceRaw', 'entries', 'sortOrder', 'createdAt', 'updatedAt', 'updatedBy'])
+        && data.keys().hasOnly(['supplierId', 'partType', 'brand', 'brands', 'primaryModel', 'displayModel', 'sharedModels', 'groupName', 'priceRaw', 'entries', 'sortOrder', 'createdAt', 'updatedAt', 'updatedBy'])
+        && data.supplierId is string && isValidId(data.supplierId)
+        && (!('partType' in data) || (data.partType is string && data.partType in ['screen', 'battery']))
+        && data.brand is string && isValidWholesaleBrand(data.brand)
+        && data.brands is list && data.brands.size() >= 1 && data.brands.size() <= 6
+        && data.brands[0] is string && isValidWholesaleBrand(data.brands[0])
+        && data.primaryModel is string && data.primaryModel.size() >= 1 && data.primaryModel.size() <= 150
+        && data.displayModel is string && data.displayModel.size() >= 1 && data.displayModel.size() <= 200
+        && data.sharedModels is list && data.sharedModels.size() >= 1 && data.sharedModels.size() <= 12
+        && data.sharedModels[0] is string && data.sharedModels[0].size() >= 1 && data.sharedModels[0].size() <= 100
+        && data.groupName is string && data.groupName.size() >= 0 && data.groupName.size() <= 120
+        && data.priceRaw is string && data.priceRaw.size() >= 1 && data.priceRaw.size() <= 240
+        && data.entries is list && data.entries.size() >= 1 && data.entries.size() <= 12
+        && isValidWholesaleEntry(data.entries[0])
+        && data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 5000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp && data.updatedAt == request.time
+        && data.updatedBy is string && isValidId(data.updatedBy) && data.updatedBy == request.auth.uid;
+    }
+
     function isValidAdminRecord(data) {
       return data.keys().hasAll(['email', 'role', 'createdAt', 'createdBy'])
         && data.keys().hasOnly(['email', 'role', 'createdAt', 'createdBy'])
@@ -163,6 +216,58 @@ service cloud.firestore {
         && (
           isAdmin()
           && incoming().diff(existing()).affectedKeys().hasOnly(['groupName', 'modelName', 'priceRaw', 'prices', 'sortOrder', 'updatedAt', 'updatedBy'])
+        );
+
+      allow delete: if isSignedIn()
+        && isValidId(itemId)
+        && isAdmin();
+    }
+
+    // --- Collection: /wholesaleSuppliers/{supplierId} (PRIVATE ADMIN-ONLY) ---
+    match /wholesaleSuppliers/{supplierId} {
+      allow get: if isSignedIn() && isValidId(supplierId) && isAdmin();
+      allow list: if isSignedIn() && (isBootstrapAdmin() || (isVerifiedUser() && resource.data.updatedBy == request.auth.uid));
+
+      allow create: if isSignedIn()
+        && isValidId(supplierId)
+        && isValidWholesaleSupplier(incoming())
+        && incoming().createdAt == request.time
+        && isAdmin();
+
+      allow update: if isSignedIn()
+        && isValidId(supplierId)
+        && isValidWholesaleSupplier(incoming())
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin()
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'note', 'sortOrder', 'rawText', 'itemCount', 'batteryRawText', 'batteryItemCount', 'screenUpdatedAt', 'batteryUpdatedAt', 'updatedAt', 'updatedBy'])
+        );
+
+      allow delete: if isSignedIn()
+        && isValidId(supplierId)
+        && isAdmin();
+    }
+
+    // --- Collection: /wholesaleItems/{itemId} (PRIVATE ADMIN-ONLY) ---
+    match /wholesaleItems/{itemId} {
+      allow get: if isSignedIn() && isValidId(itemId) && isAdmin();
+      allow list: if isSignedIn() && (isBootstrapAdmin() || (isVerifiedUser() && resource.data.updatedBy == request.auth.uid));
+
+      allow create: if isSignedIn()
+        && isValidId(itemId)
+        && isValidWholesaleItem(incoming())
+        && incoming().createdAt == request.time
+        && isAdmin()
+        && exists(/databases/$(database)/documents/wholesaleSuppliers/$(incoming().supplierId));
+
+      allow update: if isSignedIn()
+        && isValidId(itemId)
+        && isValidWholesaleItem(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().supplierId == existing().supplierId
+        && (
+          isAdmin()
+          && incoming().diff(existing()).affectedKeys().hasOnly(['brand', 'brands', 'primaryModel', 'displayModel', 'sharedModels', 'groupName', 'priceRaw', 'entries', 'sortOrder', 'updatedAt', 'updatedBy'])
         );
 
       allow delete: if isSignedIn()

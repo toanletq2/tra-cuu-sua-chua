@@ -12,6 +12,8 @@ import {
   RotateCcw,
   Save,
   Settings,
+  Store,
+  Tag,
   Trash2,
   Wand2,
   X,
@@ -22,7 +24,9 @@ import {
   CategoryColor,
   StoreSettings,
   VALIDATION_LIMITS,
+  WholesaleSupplier,
 } from '../types';
+import { WholesaleAdminPanel } from './WholesaleAdminPanel';
 import {
   CATEGORY_COLOR_MAP,
   getCategoryIcon,
@@ -46,8 +50,10 @@ import {
 interface AdminDashboardProps {
   user: User;
   categories: Category[];
+  wholesaleSuppliers: WholesaleSupplier[];
   settings: StoreSettings | null;
   hasFirestoreData: boolean;
+  initialTab?: 'retail' | 'wholesale';
   onBackHome: () => void;
   onNotify: (msg: string) => void;
 }
@@ -55,13 +61,20 @@ interface AdminDashboardProps {
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   user,
   categories,
+  wholesaleSuppliers,
   settings,
   hasFirestoreData,
+  initialTab = 'retail',
   onBackHome,
   onNotify,
 }) => {
+  const [activeTab, setActiveTab] = useState<'retail' | 'wholesale'>(initialTab);
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>('');
   const [draftText, setDraftText] = useState<string>('');
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
   const [autoNormalizeOnSave, setAutoNormalizeOnSave] = useState<boolean>(true);
   const [savingPrices, setSavingPrices] = useState(false);
   const [seeding, setSeeding] = useState(false);
@@ -477,6 +490,64 @@ Dòng iPhone 12 Series:
           </section>
         )}
 
+        {/* Top Admin Section Switcher: Retail vs Wholesale */}
+        <div
+          role="tablist"
+          aria-label="Phân khu quản trị bảng giá"
+          className="inline-flex items-center p-1 rounded-xl bg-white border border-slate-200 shadow-[0_1px_2px_rgba(15,23,42,0.04)]"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'retail'}
+            onClick={() => setActiveTab('retail')}
+            className={`inline-flex items-center gap-2 min-h-[40px] px-4 rounded-lg text-xs sm:text-sm font-bold transition-colors whitespace-nowrap ${
+              activeTab === 'retail'
+                ? 'bg-blue-600 text-white shadow-2xs'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+            }`}
+          >
+            <Tag className="w-4 h-4 shrink-0" />
+            <span>Bảng Giá Lẻ</span>
+            <span
+              className={`text-[11px] tabular-nums ${
+                activeTab === 'retail' ? 'text-blue-100' : 'text-slate-400'
+              }`}
+            >
+              {categories.length}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'wholesale'}
+            onClick={() => setActiveTab('wholesale')}
+            className={`inline-flex items-center gap-2 min-h-[40px] px-4 rounded-lg text-xs sm:text-sm font-bold transition-colors whitespace-nowrap ${
+              activeTab === 'wholesale'
+                ? 'bg-emerald-600 text-white shadow-2xs'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+            }`}
+          >
+            <Store className="w-4 h-4 shrink-0" />
+            <span>Bảng Giá Sỉ (NCC)</span>
+            <span
+              className={`text-[11px] tabular-nums ${
+                activeTab === 'wholesale' ? 'text-emerald-100' : 'text-slate-400'
+              }`}
+            >
+              {wholesaleSuppliers.length}
+            </span>
+          </button>
+        </div>
+
+        {activeTab === 'wholesale' ? (
+          <WholesaleAdminPanel
+            suppliers={wholesaleSuppliers}
+            onNotify={onNotify}
+          />
+        ) : (
+          <>
         {/* First-time Database Seed Banner */}
         {!hasFirestoreData && (
           <section className="bg-blue-50/70 rounded-[12px] border border-blue-200 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -968,6 +1039,8 @@ Dòng iPhone 12 Series:
             )}
           </section>
         </div>
+          </>
+        )}
       </main>
     </div>
   );

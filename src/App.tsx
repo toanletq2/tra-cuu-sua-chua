@@ -10,6 +10,7 @@ import {
   Phone,
   Search,
   ShieldCheck,
+  Store,
   X,
 } from 'lucide-react';
 import { AdminDashboard } from './components/AdminDashboard';
@@ -17,6 +18,7 @@ import { AdminLogin } from './components/AdminLogin';
 import { CategoryPriceBlock } from './components/CategoryPriceBlock';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { QuickEditModal } from './components/QuickEditModal';
+import { WholesaleLookupView } from './components/WholesaleLookupView';
 import {
   clearRecentSearches,
   loadCatalogCache,
@@ -43,7 +45,17 @@ import {
   sanitizeUniformText,
   searchPriceItems,
 } from './lib/parser';
-import { Category, PriceItem, StoreSettings } from './types';
+import {
+  subscribeWholesaleItems,
+  subscribeWholesaleSuppliers,
+} from './lib/wholesaleService';
+import {
+  Category,
+  PriceItem,
+  StoreSettings,
+  WholesaleItem,
+  WholesaleSupplier,
+} from './types';
 
 const SEARCH_PAGE_SIZE = 30;
 const DEBOUNCE_MS = 150;
@@ -112,6 +124,13 @@ function PriceLookupApp() {
     category: Category;
   } | null>(null);
 
+  // Admin-only Wholesale state (strictly gated behind isLoggedInAdmin)
+  const [homeMode, setHomeMode] = useState<'retail' | 'wholesale'>('retail');
+  const [adminInitialTab, setAdminInitialTab] = useState<'retail' | 'wholesale'>('retail');
+  const [wholesaleSuppliers, setWholesaleSuppliers] = useState<WholesaleSupplier[]>([]);
+  const [wholesaleItems, setWholesaleItems] = useState<WholesaleItem[]>([]);
+  const [loadingWholesale, setLoadingWholesale] = useState<boolean>(false);
+
   const searchInputRef = useRef<HTMLInputElement>(null);
   const toastTimerRef = useRef<number | null>(null);
   // Tracks queries already recorded (e.g. via Enter or Copy) to prevent duplicate idle recording
@@ -161,16 +180,22 @@ function PriceLookupApp() {
     };
   }, []);
 
-  const navigateTo = useCallback((toAdmin: boolean) => {
-    const targetPath = toAdmin ? '/admin' : '/';
-    try {
-      window.history.pushState({}, '', targetPath);
-    } catch {
-      window.location.hash = toAdmin ? '#admin' : '';
-    }
-    setRouteIsAdmin(toAdmin);
-    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
-  }, []);
+  const navigateTo = useCallback(
+    (toAdmin: boolean, tab?: 'retail' | 'wholesale') => {
+      const targetPath = toAdmin ? '/admin' : '/';
+      try {
+        window.history.pushState({}, '', targetPath);
+      } catch {
+        window.location.hash = toAdmin ? '#admin' : '';
+      }
+      if (toAdmin && tab) {
+        setAdminInitialTab(tab);
+      }
+      setRouteIsAdmin(toAdmin);
+      window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+    },
+    []
+  );
 
   // Firebase Auth listener
   useEffect(() => {
@@ -252,6 +277,55 @@ function PriceLookupApp() {
       });
     }
   }, [serverSynced, dbSettings, dbCategories, dbItems]);
+
+  const isLoggedInAdmin = Boolean(user && isAuthorizedAdmin);
+
+  // Strict security gate: subscribe to wholesale collections ONLY when authenticated as Admin
+  useEffect(() => {
+    if (!authReady || !isLoggedInAdmin) {
+      setWholesaleSuppliers([]);
+      setWholesaleItems([]);
+      setLoadingWholesale(false);
+      setHomeMode('retail');
+      return;
+    }
+
+    setLoadingWholesale(true);
+    let loadedSup = false;
+    let loadedItems = false;
+    const markReady = () => {
+      if (loadedSup && loadedItems) setLoadingWholesale(false);
+    };
+
+    const unsubSup = subscribeWholesaleSuppliers(
+      (list) => {
+        setWholesaleSuppliers(list);
+        loadedSup = true;
+        markReady();
+      },
+      (err) => {
+        setLoadingWholesale(false);
+        showToast(err.message || 'Không thể tải danh sách nhà cung cấp giá sỉ.');
+      }
+    );
+
+    const unsubItems = subscribeWholesaleItems(
+      (list) => {
+        setWholesaleItems(list);
+        loadedItems = true;
+        markReady();
+      },
+      (err) => {
+        setLoadingWholesale(false);
+        showToast(err.message || 'Không thể tải dữ liệu giá sỉ.');
+      }
+    );
+
+    return () => {
+      unsubSup();
+      unsubItems();
+    };
+  }, [authReady, isLoggedInAdmin, showToast]);
 
   // Local sample fallback ONLY when Firestore (and cache) has no categories yet
   const fallbackCatalog = useMemo(() => buildLocalFallbackCatalog(), []);
@@ -469,10 +543,9 @@ function PriceLookupApp() {
     }
   };
 
-  const isLoggedInAdmin = Boolean(user && isAuthorizedAdmin);
-
   const handleAdminSignOut = async () => {
     setEditingTarget(null);
+    setHomeMode('retail');
     await signOut(auth);
     showToast('Đã đăng xuất quyền Quản trị');
   };
@@ -547,8 +620,10 @@ function PriceLookupApp() {
         <AdminDashboard
           user={user}
           categories={dbCategories}
+          wholesaleSuppliers={wholesaleSuppliers}
           settings={dbSettings}
           hasFirestoreData={hasFirestoreData}
+          initialTab={adminInitialTab}
           onBackHome={() => navigateTo(false)}
           onNotify={showToast}
         />
@@ -577,6 +652,7 @@ function PriceLookupApp() {
               href="/"
               onClick={(e) => {
                 e.preventDefault();
+                setHomeMode('retail');
                 handleReturnToLanding();
               }}
               className="text-base sm:text-xl font-extrabold tracking-tight text-slate-900 truncate min-w-0"
@@ -584,7 +660,7 @@ function PriceLookupApp() {
               {sanitizeUniformText(activeSettings.shopName)}
             </a>
 
-            <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
               {activeSettings.hotline && (
                 <a
                   href={`tel:${activeSettings.hotline.replace(/\s+/g, '')}`}
@@ -595,11 +671,34 @@ function PriceLookupApp() {
                 </a>
               )}
 
+              {/* Admin-ONLY Wholesale Tab Switch (completely hidden for non-admins) */}
+              {isLoggedInAdmin && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setHomeMode((prev) =>
+                      prev === 'wholesale' ? 'retail' : 'wholesale'
+                    )
+                  }
+                  aria-pressed={homeMode === 'wholesale'}
+                  className={`inline-flex items-center gap-1 min-h-[34px] sm:min-h-[36px] px-2.5 rounded-lg text-xs sm:text-sm font-bold transition-colors whitespace-nowrap shrink-0 ${
+                    homeMode === 'wholesale'
+                      ? 'bg-emerald-600 text-white shadow-2xs'
+                      : 'bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100'
+                  }`}
+                >
+                  <Store className="w-3.5 h-3.5 shrink-0" />
+                  <span>{homeMode === 'wholesale' ? 'Giá Lẻ' : 'Giá Sỉ'}</span>
+                </button>
+              )}
+
               <button
                 type="button"
-                onClick={() => navigateTo(true)}
+                onClick={() =>
+                  navigateTo(true, homeMode === 'wholesale' ? 'wholesale' : 'retail')
+                }
                 aria-label="Mở trang quản trị"
-                className="inline-flex items-center gap-1.5 min-h-[38px] px-2.5 sm:px-3 rounded-lg text-xs sm:text-sm font-semibold text-slate-700 hover:text-blue-700 hover:bg-blue-50/70 transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1 min-h-[36px] px-2 sm:px-2.5 rounded-lg text-xs sm:text-sm font-semibold text-slate-700 hover:text-blue-700 hover:bg-blue-50/70 transition-colors whitespace-nowrap shrink-0"
               >
                 <ShieldCheck className="w-4 h-4 text-blue-600 shrink-0" />
                 <span>Quản trị</span>
@@ -617,45 +716,55 @@ function PriceLookupApp() {
             </div>
           </div>
 
-          {/* Prominent Live Search Bar */}
-          <form onSubmit={handleSearchSubmit} className="pb-2.5">
-            <div className="relative">
-              <Search
-                className="w-5 h-5 text-blue-600 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
-                aria-hidden="true"
-              />
-              <input
-                ref={searchInputRef}
-                type="search"
-                enterKeyHint="search"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Nhập tên máy cần tra giá... VD: 12 pm, 6s, 11 pro"
-                aria-label="Tìm kiếm giá sửa chữa điện thoại"
-                className="w-full min-h-[48px] pl-11 pr-11 rounded-xl border border-slate-300 bg-[#F4F6F8]/80 focus:bg-white text-base font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-colors"
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSearchQuery('');
-                    setDebouncedQuery('');
-                    recordedQueryRef.current = '';
-                    searchInputRef.current?.focus();
-                  }}
-                  aria-label="Xóa từ khóa tìm kiếm"
-                  className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 transition-colors"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              )}
-            </div>
-          </form>
+          {/* Prominent Live Search Bar (shown in Retail mode; Wholesale has its own dedicated search) */}
+          {!(isLoggedInAdmin && homeMode === 'wholesale') && (
+            <form onSubmit={handleSearchSubmit} className="pb-2.5">
+              <div className="relative">
+                <Search
+                  className="w-5 h-5 text-blue-600 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                  aria-hidden="true"
+                />
+                <input
+                  ref={searchInputRef}
+                  type="search"
+                  enterKeyHint="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Nhập tên máy cần tra giá... VD: 12 pm, 6s, 11 pro"
+                  aria-label="Tìm kiếm giá sửa chữa điện thoại"
+                  className="w-full min-h-[48px] pl-11 pr-11 rounded-xl border border-slate-300 bg-[#F4F6F8]/80 focus:bg-white text-base font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-colors"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchQuery('');
+                      setDebouncedQuery('');
+                      recordedQueryRef.current = '';
+                      searchInputRef.current?.focus();
+                    }}
+                    aria-label="Xóa từ khóa tìm kiếm"
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 transition-colors"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+            </form>
+          )}
         </div>
       </header>
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 pt-4 pb-10">
-        {!isShowingResults ? (
+        {isLoggedInAdmin && homeMode === 'wholesale' ? (
+          <WholesaleLookupView
+            suppliers={wholesaleSuppliers}
+            items={wholesaleItems}
+            loading={loadingWholesale}
+            onOpenWholesaleAdmin={() => navigateTo(true, 'wholesale')}
+            onNotify={showToast}
+          />
+        ) : !isShowingResults ? (
           /* ================= SEARCH-FIRST LANDING VIEW ================= */
           <div className="space-y-5">
             {/* Recent Searches (10 smart chips, shown only when search input is empty) */}

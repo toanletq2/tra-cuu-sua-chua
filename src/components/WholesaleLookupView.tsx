@@ -1,0 +1,1217 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  BatteryCharging,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  Clock,
+  Copy,
+  Cpu,
+  Database,
+  Layers,
+  Search,
+  Settings2,
+  Smartphone,
+  Store,
+  X,
+  Zap,
+} from 'lucide-react';
+import {
+  WHOLESALE_BRANDS,
+  WHOLESALE_GRADE_META,
+  WholesaleBrand,
+  WholesaleItem,
+  WholesalePartType,
+  WholesaleSupplier,
+} from '../types';
+import { sanitizeUniformText } from '../lib/parser';
+import {
+  buildWholesaleComparisonCards,
+  formatRelativeFreshness,
+  groupComparisonCardsByModel,
+  WholesaleComparisonCardData,
+  WholesaleModelAccordionGroup,
+  WholesaleSupplierQuoteRow,
+} from '../lib/wholesaleParser';
+import { seedDefaultWholesaleSuppliers } from '../lib/wholesaleService';
+
+const DEBOUNCE_MS = 150;
+const PAGE_SIZE = 40;
+
+const QUICK_SEARCH_EXAMPLES = [
+  '12 Pro Max',
+  '13 Pro Max',
+  'A50',
+  'Note 11',
+  'C11',
+  'Y20',
+];
+
+const AppleIcon: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
+  <svg
+    viewBox="0 0 24 24"
+    fill="currentColor"
+    className={className}
+    aria-hidden="true"
+  >
+    <path d="M16.365 1.43c0 1.14-.493 2.27-1.177 3.08-.744.9-1.99 1.57-2.987 1.57-.12 0-.23-.02-.3-.03-.01-.06-.04-.22-.04-.39 0-1.15.572-2.27 1.206-2.98.804-.94 2.142-1.64 3.248-1.68.03.13.05.28.05.43zm4.565 15.71c-.03.07-.463 1.58-1.518 3.12-.945 1.34-1.94 2.71-3.43 2.71-1.517 0-1.9-.88-3.63-.88-1.698 0-2.302.91-3.67.91-1.377 0-2.332-1.26-3.428-2.8-1.287-1.82-2.323-4.63-2.323-7.28 0-4.28 2.797-6.55 5.552-6.55 1.448 0 2.675.95 3.6.95.865 0 2.222-1.01 3.902-1.01.613 0 2.886.06 4.374 2.19-.13.09-2.383 1.37-2.383 4.19 0 3.26 2.854 4.42 2.955 4.45z" />
+  </svg>
+);
+
+const SamsungBadgeIcon: React.FC<{ className?: string }> = ({
+  className = 'w-5 h-5',
+}) => (
+  <span
+    className={`inline-flex items-center justify-center font-black leading-none tracking-tighter select-none ${className}`}
+    aria-hidden="true"
+  >
+    S
+  </span>
+);
+
+interface BrandVisualConfig {
+  displayName: string;
+  cardBg: string;
+  cardBorder: string;
+  cardHoverBorder: string;
+  circleBg: string;
+  circleRing: string;
+  textColor: string;
+  badgeBg: string;
+  badgeText: string;
+  badgeBorder: string;
+  activeTabBg: string;
+  Icon: React.FC<{ className?: string }>;
+}
+
+const BRAND_VISUAL_MAP: Record<WholesaleBrand, BrandVisualConfig> = {
+  iPhone: {
+    displayName: 'iPhone',
+    cardBg: 'bg-[#F8FAFC]',
+    cardBorder: 'border-[#1E293B]/20',
+    cardHoverBorder: 'hover:border-[#1E293B]',
+    circleBg: 'bg-[#1E293B]',
+    circleRing: 'ring-[#1E293B]/15',
+    textColor: 'text-[#1E293B]',
+    badgeBg: 'bg-[#F8FAFC]',
+    badgeText: 'text-[#1E293B]',
+    badgeBorder: 'border-[#1E293B]/25',
+    activeTabBg: 'bg-[#1E293B] text-white',
+    Icon: AppleIcon,
+  },
+  Samsung: {
+    displayName: 'Samsung',
+    cardBg: 'bg-[#EFF6FF]',
+    cardBorder: 'border-[#1D4ED8]/20',
+    cardHoverBorder: 'hover:border-[#1D4ED8]',
+    circleBg: 'bg-[#1D4ED8]',
+    circleRing: 'ring-[#1D4ED8]/15',
+    textColor: 'text-[#1D4ED8]',
+    badgeBg: 'bg-[#EFF6FF]',
+    badgeText: 'text-[#1D4ED8]',
+    badgeBorder: 'border-[#1D4ED8]/25',
+    activeTabBg: 'bg-[#1D4ED8] text-white',
+    Icon: SamsungBadgeIcon,
+  },
+  Oppo: {
+    displayName: 'Oppo',
+    cardBg: 'bg-[#ECFDF5]',
+    cardBorder: 'border-[#059669]/20',
+    cardHoverBorder: 'hover:border-[#059669]',
+    circleBg: 'bg-[#059669]',
+    circleRing: 'ring-[#059669]/15',
+    textColor: 'text-[#059669]',
+    badgeBg: 'bg-[#ECFDF5]',
+    badgeText: 'text-[#059669]',
+    badgeBorder: 'border-[#059669]/25',
+    activeTabBg: 'bg-[#059669] text-white',
+    Icon: Smartphone,
+  },
+  Xiaomi: {
+    displayName: 'Xiaomi',
+    cardBg: 'bg-[#FFF7ED]',
+    cardBorder: 'border-[#EA580C]/20',
+    cardHoverBorder: 'hover:border-[#EA580C]',
+    circleBg: 'bg-[#EA580C]',
+    circleRing: 'ring-[#EA580C]/15',
+    textColor: 'text-[#EA580C]',
+    badgeBg: 'bg-[#FFF7ED]',
+    badgeText: 'text-[#EA580C]',
+    badgeBorder: 'border-[#EA580C]/25',
+    activeTabBg: 'bg-[#EA580C] text-white',
+    Icon: Smartphone,
+  },
+  Realme: {
+    displayName: 'Realme',
+    cardBg: 'bg-[#FFFBEB]',
+    cardBorder: 'border-[#D97706]/25',
+    cardHoverBorder: 'hover:border-[#D97706]',
+    circleBg: 'bg-[#D97706]',
+    circleRing: 'ring-[#D97706]/15',
+    textColor: 'text-[#D97706]',
+    badgeBg: 'bg-[#FFFBEB]',
+    badgeText: 'text-[#D97706]',
+    badgeBorder: 'border-[#D97706]/25',
+    activeTabBg: 'bg-[#D97706] text-white',
+    Icon: Zap,
+  },
+  Vivo: {
+    displayName: 'Vivo',
+    cardBg: 'bg-[#F0F9FF]',
+    cardBorder: 'border-[#0284C7]/20',
+    cardHoverBorder: 'hover:border-[#0284C7]',
+    circleBg: 'bg-[#0284C7]',
+    circleRing: 'ring-[#0284C7]/15',
+    textColor: 'text-[#0284C7]',
+    badgeBg: 'bg-[#F0F9FF]',
+    badgeText: 'text-[#0284C7]',
+    badgeBorder: 'border-[#0284C7]/25',
+    activeTabBg: 'bg-[#0284C7] text-white',
+    Icon: Smartphone,
+  },
+  Khác: {
+    displayName: 'Hãng khác',
+    cardBg: 'bg-[#F1F5F9]',
+    cardBorder: 'border-[#475569]/20',
+    cardHoverBorder: 'hover:border-[#475569]',
+    circleBg: 'bg-[#475569]',
+    circleRing: 'ring-[#475569]/15',
+    textColor: 'text-[#475569]',
+    badgeBg: 'bg-[#F1F5F9]',
+    badgeText: 'text-[#475569]',
+    badgeBorder: 'border-[#475569]/25',
+    activeTabBg: 'bg-[#475569] text-white',
+    Icon: Cpu,
+  },
+};
+
+type PartFilterMode = 'all' | WholesalePartType;
+
+interface WholesalePartDetailBlockProps {
+  card: WholesaleComparisonCardData;
+  copiedRowKey: string | null;
+  onCopyQuote: (
+    card: WholesaleComparisonCardData,
+    quote: WholesaleSupplierQuoteRow,
+    rowKey: string
+  ) => void;
+}
+
+const WholesalePartDetailBlock: React.FC<WholesalePartDetailBlockProps> = ({
+  card,
+  copiedRowKey,
+  onCopyQuote,
+}) => {
+  const isBattery = card.partType === 'battery';
+  const distinctSuppliers = useMemo(() => {
+    const ids = new Set<string>();
+    for (const s of card.gradeSections) {
+      for (const q of s.quotes) ids.add(q.supplierId);
+    }
+    return ids.size;
+  }, [card]);
+
+  return (
+    <div className="min-w-0 bg-white">
+      {/* Part Type Block Header (MÀN HÌNH vs PIN) */}
+      <div
+        className={`px-3.5 sm:px-4 py-2 border-b flex items-center justify-between gap-2 ${
+          isBattery
+            ? 'bg-emerald-50/75 border-emerald-200/70'
+            : 'bg-blue-50/70 border-blue-200/70'
+        }`}
+      >
+        <div className="flex items-center gap-1.5 min-w-0">
+          {isBattery ? (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-600 text-white text-[11px] font-extrabold tracking-wide whitespace-nowrap">
+              <BatteryCharging className="w-3.5 h-3.5 shrink-0" />
+              PIN
+            </span>
+          ) : (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-600 text-white text-[11px] font-extrabold tracking-wide whitespace-nowrap">
+              <Smartphone className="w-3.5 h-3.5 shrink-0" />
+              MÀN HÌNH
+            </span>
+          )}
+          <span
+            className={`text-xs font-semibold truncate ${
+              isBattery ? 'text-emerald-900' : 'text-blue-900'
+            }`}
+          >
+            {isBattery ? 'So sánh giá nhập Pin' : 'So sánh giá nhập Màn hình'}
+          </span>
+        </div>
+
+        <span className="text-[11px] font-semibold text-slate-500 tabular-nums whitespace-nowrap shrink-0">
+          {distinctSuppliers} NCC
+        </span>
+      </div>
+
+      {/* Grade Comparison Sections */}
+      <div className="divide-y divide-slate-100">
+        {card.gradeSections.map((section) => {
+          const meta = WHOLESALE_GRADE_META[section.grade];
+          return (
+            <div key={section.grade} className="p-3 sm:p-3.5 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span
+                  className={`inline-flex items-center px-2 py-0.5 rounded border text-[11px] font-bold ${meta.badgeBg} ${meta.badgeText} ${meta.badgeBorder}`}
+                >
+                  {meta.title}
+                </span>
+                <span className="text-[11px] font-medium text-slate-400 tabular-nums">
+                  {section.quotes.length} báo giá
+                </span>
+              </div>
+
+              <div className="space-y-1.5">
+                {section.quotes.map((quote, qIdx) => {
+                  const rowKey = `${card.key}-${section.grade}-${quote.supplierId}-${qIdx}`;
+                  const freshness = formatRelativeFreshness(quote.supplierUpdatedAt);
+                  const isCopied = copiedRowKey === rowKey;
+
+                  return (
+                    <div
+                      key={rowKey}
+                      className={`rounded-lg px-3 py-2 flex items-center justify-between gap-2.5 border transition-colors ${
+                        quote.isCheapest
+                          ? 'bg-emerald-50/90 border-emerald-200/90'
+                          : 'bg-white border-slate-100 hover:border-slate-200'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center flex-wrap gap-1.5">
+                          <span
+                            className={`text-sm font-bold truncate ${
+                              quote.isCheapest ? 'text-emerald-950' : 'text-slate-900'
+                            }`}
+                          >
+                            {sanitizeUniformText(quote.supplierName)}
+                          </span>
+                          {quote.isCheapest && (
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-bold tracking-wide whitespace-nowrap">
+                              Rẻ nhất
+                            </span>
+                          )}
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[11px] font-semibold">
+                            {quote.label}
+                          </span>
+                        </div>
+
+                        <div className="mt-0.5 flex items-center flex-wrap gap-x-2 gap-y-0.5 text-[11px]">
+                          <span
+                            className={`inline-flex items-center gap-1 ${
+                              freshness.isStale
+                                ? 'text-amber-700 font-semibold'
+                                : 'text-slate-500'
+                            }`}
+                          >
+                            <Clock className="w-3 h-3 shrink-0" aria-hidden="true" />
+                            {freshness.text}
+                          </span>
+                          {quote.supplierNote && (
+                            <span className="text-slate-400 truncate max-w-[180px]">
+                              · {quote.supplierNote}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span
+                          className={`text-base font-extrabold tabular-nums ${
+                            quote.isCheapest ? 'text-emerald-700' : 'text-slate-900'
+                          }`}
+                        >
+                          {quote.displayPrice}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => onCopyQuote(card, quote, rowKey)}
+                          aria-label={`Copy giá ${quote.supplierName}`}
+                          className={`min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg border transition-colors ${
+                            isCopied
+                              ? 'bg-emerald-600 border-emerald-600 text-white'
+                              : 'bg-white border-slate-200 text-slate-500 hover:text-emerald-700 hover:border-emerald-300'
+                          }`}
+                        >
+                          {isCopied ? (
+                            <Check className="w-3.5 h-3.5" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+};
+
+interface WholesaleLookupViewProps {
+  suppliers: WholesaleSupplier[];
+  items: WholesaleItem[];
+  loading: boolean;
+  onOpenWholesaleAdmin: () => void;
+  onNotify: (msg: string) => void;
+}
+
+export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
+  suppliers,
+  items,
+  loading,
+  onOpenWholesaleAdmin,
+  onNotify,
+}) => {
+  const [searchQuery, setSearchQuery] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState('');
+  const [activePartType, setActivePartType] = useState<PartFilterMode>('all');
+  const [selectedBrand, setSelectedBrand] = useState<WholesaleBrand | null>(null);
+  const [visibleLimit, setVisibleLimit] = useState<number>(PAGE_SIZE);
+  const [expandedKeys, setExpandedKeys] = useState<Set<string>>(() => new Set());
+  const [copiedRowKey, setCopiedRowKey] = useState<string | null>(null);
+  const [seeding, setSeeding] = useState(false);
+
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const lastAutoExpandSignatureRef = useRef<string>('');
+
+  useEffect(() => {
+    if (!searchQuery.trim()) {
+      setDebouncedQuery('');
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedQuery(searchQuery);
+    }, DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery]);
+
+  useEffect(() => {
+    setVisibleLimit(PAGE_SIZE);
+  }, [debouncedQuery, selectedBrand, activePartType]);
+
+  const suppliersMap = useMemo(() => {
+    const map = new Map<string, WholesaleSupplier>();
+    for (const s of suppliers) {
+      map.set(s.id, s);
+    }
+    return map;
+  }, [suppliers]);
+
+  // All comparison cards across both Screen & Battery for top switcher counts
+  const allComparisonCards = useMemo(
+    () => buildWholesaleComparisonCards(items, suppliersMap, '', 'all', 'all'),
+    [items, suppliersMap]
+  );
+
+  // Quick summary counts for the 3-button Part Type switcher ("Tất cả" | "Màn hình" | "Pin")
+  const partTypeCounts = useMemo(() => {
+    const screenCards = allComparisonCards.filter((c) => c.partType !== 'battery');
+    const batteryCards = allComparisonCards.filter((c) => c.partType === 'battery');
+    const allUnifiedModels = groupComparisonCardsByModel(allComparisonCards);
+    const screenModels = groupComparisonCardsByModel(screenCards);
+    const batteryModels = groupComparisonCardsByModel(batteryCards);
+    return {
+      all: allUnifiedModels.length,
+      screen: screenModels.length,
+      battery: batteryModels.length,
+    };
+  }, [allComparisonCards]);
+
+  // Unified model groups for the active partType filter ('all' | 'screen' | 'battery')
+  const allModelGroupsForPartType = useMemo<WholesaleModelAccordionGroup[]>(() => {
+    const filteredCards =
+      activePartType === 'all'
+        ? allComparisonCards
+        : allComparisonCards.filter((c) => c.partType === activePartType);
+    return groupComparisonCardsByModel(filteredCards);
+  }, [allComparisonCards, activePartType]);
+
+  // Exact unique model count per brand (matches Layer 2 row count 1-to-1)
+  const modelCountByBrand = useMemo(() => {
+    const counts = new Map<WholesaleBrand, number>();
+    for (const brand of [...WHOLESALE_BRANDS, 'Khác' as WholesaleBrand]) {
+      counts.set(brand, 0);
+    }
+    for (const group of allModelGroupsForPartType) {
+      for (const b of group.brands) {
+        counts.set(b, (counts.get(b) ?? 0) + 1);
+      }
+    }
+    return counts;
+  }, [allModelGroupsForPartType]);
+
+  // Show "Hãng khác" card ONLY if data actually contains at least 1 model in "Khác"
+  const visibleBrandsList = useMemo<WholesaleBrand[]>(() => {
+    const otherCount = modelCountByBrand.get('Khác') ?? 0;
+    return otherCount > 0 ? [...WHOLESALE_BRANDS, 'Khác'] : [...WHOLESALE_BRANDS];
+  }, [modelCountByBrand]);
+
+  const isSearching = debouncedQuery.trim().length > 0;
+  const isShowingResults = isSearching || selectedBrand !== null;
+
+  // Search results unified per model across ALL brands for activePartType
+  const searchModelGroupsAllBrands = useMemo<WholesaleModelAccordionGroup[]>(() => {
+    if (!isSearching) return [];
+    const matchedCards = buildWholesaleComparisonCards(
+      items,
+      suppliersMap,
+      debouncedQuery,
+      'all',
+      activePartType
+    );
+    return groupComparisonCardsByModel(matchedCards);
+  }, [isSearching, items, suppliersMap, debouncedQuery, activePartType]);
+
+  // Per-brand match counts while searching
+  const searchMatchCountByBrand = useMemo(() => {
+    if (!isSearching) return null;
+    const counts = new Map<WholesaleBrand | 'all', number>();
+    counts.set('all', searchModelGroupsAllBrands.length);
+    for (const group of searchModelGroupsAllBrands) {
+      for (const b of group.brands) {
+        counts.set(b, (counts.get(b) || 0) + 1);
+      }
+    }
+    return counts;
+  }, [isSearching, searchModelGroupsAllBrands]);
+
+  // Final unified model list displayed in Layer 2 / Layer 3
+  const displayedModels = useMemo<WholesaleModelAccordionGroup[]>(() => {
+    if (!isShowingResults) return [];
+    if (isSearching) {
+      if (!selectedBrand) return searchModelGroupsAllBrands;
+      return searchModelGroupsAllBrands.filter(
+        (group) => group.brand === selectedBrand || group.brands.includes(selectedBrand)
+      );
+    }
+    return allModelGroupsForPartType.filter(
+      (group) => group.brand === selectedBrand || group.brands.includes(selectedBrand!)
+    );
+  }, [
+    isShowingResults,
+    isSearching,
+    selectedBrand,
+    searchModelGroupsAllBrands,
+    allModelGroupsForPartType,
+  ]);
+
+  // Smart auto-expand behavior:
+  // - Browsing by Brand (Layer 2): ALWAYS collapsed by default.
+  // - Searching with 1-2 matching models: auto-expand immediately so prices show with 0 extra clicks.
+  // - Searching with 3+ matching models: collapsed by default so user picks the right model cleanly.
+  useEffect(() => {
+    const matchBucket =
+      displayedModels.length === 0
+        ? 'empty'
+        : displayedModels.length <= 2
+          ? `few:${displayedModels.map((m) => m.key).join(',')}`
+          : 'many';
+    const signature = `${debouncedQuery.trim().toLowerCase()}||${selectedBrand ?? 'ALL'}||${activePartType}||${matchBucket}`;
+
+    if (lastAutoExpandSignatureRef.current === signature) {
+      return;
+    }
+    lastAutoExpandSignatureRef.current = signature;
+
+    if (isSearching && displayedModels.length > 0 && displayedModels.length <= 2) {
+      setExpandedKeys(new Set(displayedModels.map((m) => m.key)));
+    } else {
+      setExpandedKeys(new Set());
+    }
+  }, [debouncedQuery, selectedBrand, activePartType, isSearching, displayedModels]);
+
+  const visibleModels = useMemo(
+    () => displayedModels.slice(0, visibleLimit),
+    [displayedModels, visibleLimit]
+  );
+
+  const remainingCount = Math.max(0, displayedModels.length - visibleModels.length);
+
+  const areAllVisibleExpanded = useMemo(() => {
+    if (visibleModels.length === 0) return false;
+    return visibleModels.every((m) => expandedKeys.has(m.key));
+  }, [visibleModels, expandedKeys]);
+
+  const handleToggleModel = (modelKey: string) => {
+    setExpandedKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(modelKey)) next.delete(modelKey);
+      else next.add(modelKey);
+      return next;
+    });
+  };
+
+  const handleToggleExpandAll = () => {
+    if (areAllVisibleExpanded) {
+      setExpandedKeys(new Set());
+    } else {
+      setExpandedKeys(new Set(visibleModels.map((m) => m.key)));
+    }
+  };
+
+  const handleSearchChange = (nextVal: string) => {
+    setSearchQuery(nextVal);
+    setSelectedBrand(null);
+  };
+
+  const handleClearSearch = () => {
+    setSearchQuery('');
+    setDebouncedQuery('');
+    setSelectedBrand(null);
+    searchInputRef.current?.focus();
+  };
+
+  const handleReturnToBrandGrid = () => {
+    setSearchQuery('');
+    setDebouncedQuery('');
+    setSelectedBrand(null);
+    setExpandedKeys(new Set());
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleQuickPickExample = (term: string) => {
+    setSelectedBrand(null);
+    setSearchQuery(term);
+    setDebouncedQuery(term);
+  };
+
+  const handleSeedSamples = async () => {
+    setSeeding(true);
+    try {
+      await seedDefaultWholesaleSuppliers();
+      onNotify('Đã khởi tạo 3 nhà cung cấp mẫu (đầy đủ Màn hình & Pin)');
+    } catch (err) {
+      onNotify(
+        err instanceof Error ? err.message : 'Không thể khởi tạo dữ liệu nhà cung cấp.'
+      );
+    } finally {
+      setSeeding(false);
+    }
+  };
+
+  const handleCopyQuote = async (
+    card: WholesaleComparisonCardData,
+    quote: WholesaleSupplierQuoteRow,
+    rowKey: string
+  ) => {
+    const gradeMeta = WHOLESALE_GRADE_META[quote.grade];
+    const partLabel = card.partType === 'battery' ? 'PIN' : 'MÀN HÌNH';
+    const sharedText =
+      card.sharedModels.length > 1
+        ? ` (Dùng chung: ${card.sharedModels.join(' / ')})`
+        : '';
+    const copyText = `[${partLabel}] ${card.primaryTitle}${sharedText} · ${gradeMeta.shortTitle} (${quote.label}) · ${quote.supplierName}: ${quote.displayPrice}`;
+    try {
+      await navigator.clipboard.writeText(copyText);
+      setCopiedRowKey(rowKey);
+      onNotify(`Đã copy giá nhập ${quote.supplierName}: ${quote.displayPrice}`);
+      window.setTimeout(() => {
+        setCopiedRowKey((prev) => (prev === rowKey ? null : prev));
+      }, 1600);
+    } catch {
+      onNotify('Không thể copy vào bộ nhớ tạm trên thiết bị này');
+    }
+  };
+
+  const handleSearchSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    setDebouncedQuery(searchQuery);
+    searchInputRef.current?.blur();
+  };
+
+  const activeBrandVisual = selectedBrand ? BRAND_VISUAL_MAP[selectedBrand] : null;
+
+  return (
+    <div className="space-y-4">
+      {/* Top Wholesale Search & Part Type Control Card */}
+      <section className="bg-white rounded-[12px] border border-slate-200 p-4 space-y-3 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0">
+            <h1 className="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight">
+              Tra cứu & So sánh Giá Sỉ
+            </h1>
+            <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+              {suppliers.length} nhà cung cấp · {partTypeCounts.screen} mã màn hình ·{' '}
+              {partTypeCounts.battery} mã pin
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenWholesaleAdmin}
+            className="inline-flex items-center gap-1.5 min-h-[38px] px-3 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 active:scale-[0.98]"
+          >
+            <Settings2 className="w-3.5 h-3.5" />
+            <span>Quản lý NCC</span>
+          </button>
+        </div>
+
+        {/* Instant Cross-Brand Search Bar */}
+        <form onSubmit={handleSearchSubmit}>
+          <div className="relative">
+            <Search
+              className="w-5 h-5 text-emerald-600 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+              aria-hidden="true"
+            />
+            <input
+              ref={searchInputRef}
+              type="search"
+              enterKeyHint="search"
+              value={searchQuery}
+              onChange={(e) => handleSearchChange(e.target.value)}
+              placeholder="Tìm mã máy so giá Màn hình & Pin... VD: 12 pm, a50, note 11, c11"
+              aria-label="Tìm kiếm giá sỉ màn hình và pin"
+              className="w-full min-h-[48px] pl-11 pr-11 rounded-xl border border-slate-300 bg-[#F4F6F8]/80 focus:bg-white text-base font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 transition-colors"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={handleClearSearch}
+                aria-label="Xóa từ khóa tìm giá sỉ"
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+        </form>
+
+        {/* 3-Button Part Type Quick Switcher: Tất cả | Màn hình | Pin */}
+        <div
+          role="tablist"
+          aria-label="Chọn loại linh kiện giá sỉ"
+          className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-[#F4F6F8] border border-slate-200/90"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activePartType === 'all'}
+            onClick={() => setActivePartType('all')}
+            className={`inline-flex items-center justify-center gap-1.5 min-h-[38px] px-2.5 rounded-lg text-xs sm:text-sm font-bold transition-colors whitespace-nowrap ${
+              activePartType === 'all'
+                ? 'bg-slate-900 text-white shadow-2xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <span>Tất cả</span>
+            <span
+              className={`text-[11px] tabular-nums ${
+                activePartType === 'all' ? 'text-slate-300' : 'text-slate-400'
+              }`}
+            >
+              {partTypeCounts.all}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activePartType === 'screen'}
+            onClick={() => setActivePartType('screen')}
+            className={`inline-flex items-center justify-center gap-1.5 min-h-[38px] px-2.5 rounded-lg text-xs sm:text-sm font-bold transition-colors whitespace-nowrap ${
+              activePartType === 'screen'
+                ? 'bg-blue-600 text-white shadow-2xs'
+                : 'text-slate-600 hover:text-blue-700'
+            }`}
+          >
+            <Smartphone className="w-3.5 h-3.5 shrink-0" />
+            <span>Màn hình</span>
+            <span
+              className={`text-[11px] tabular-nums ${
+                activePartType === 'screen' ? 'text-blue-100' : 'text-slate-400'
+              }`}
+            >
+              {partTypeCounts.screen}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activePartType === 'battery'}
+            onClick={() => setActivePartType('battery')}
+            className={`inline-flex items-center justify-center gap-1.5 min-h-[38px] px-2.5 rounded-lg text-xs sm:text-sm font-bold transition-colors whitespace-nowrap ${
+              activePartType === 'battery'
+                ? 'bg-emerald-600 text-white shadow-2xs'
+                : 'text-slate-600 hover:text-emerald-700'
+            }`}
+          >
+            <BatteryCharging className="w-3.5 h-3.5 shrink-0" />
+            <span>Pin</span>
+            <span
+              className={`text-[11px] tabular-nums ${
+                activePartType === 'battery' ? 'text-emerald-100' : 'text-slate-400'
+              }`}
+            >
+              {partTypeCounts.battery}
+            </span>
+          </button>
+        </div>
+
+        {/* Compact Quick-Search Examples (shown only on Layer 1 Brand Grid) */}
+        {!isShowingResults && suppliers.length > 0 && (
+          <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+            <span className="text-[11px] font-semibold text-slate-400 mr-0.5">
+              Tra nhanh:
+            </span>
+            {QUICK_SEARCH_EXAMPLES.map((term) => (
+              <button
+                key={term}
+                type="button"
+                onClick={() => handleQuickPickExample(term)}
+                className="min-h-[30px] px-2.5 py-0.5 rounded-lg bg-white border border-[#E5E7EB] text-xs font-medium text-slate-700 hover:border-emerald-400 hover:text-emerald-700 hover:bg-emerald-50/40 active:scale-[0.97] transition-colors whitespace-nowrap"
+              >
+                {term}
+              </button>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Main Content Area */}
+      {loading ? (
+        /* Instant Skeleton matching Layer 1 Brand Grid */
+        <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
+          {Array.from({ length: 6 }).map((_, idx) => (
+            <div
+              key={idx}
+              className="bg-white rounded-[12px] border border-slate-200 p-4 space-y-3 animate-pulse min-h-[132px]"
+            >
+              <div className="w-11 h-11 rounded-full bg-slate-100" />
+              <div className="h-5 w-24 bg-slate-100 rounded" />
+              <div className="h-3.5 w-16 bg-slate-100 rounded" />
+            </div>
+          ))}
+        </div>
+      ) : suppliers.length === 0 ? (
+        /* Empty State: No Suppliers Yet */
+        <div className="bg-white rounded-[12px] border border-slate-200 p-6 sm:p-8 text-center max-w-xl mx-auto space-y-4">
+          <div className="w-12 h-12 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center mx-auto">
+            <Store className="w-6 h-6" />
+          </div>
+          <div>
+            <h2 className="text-base font-bold text-slate-900">
+              Chưa có bảng giá nhà cung cấp nào
+            </h2>
+            <p className="text-sm text-slate-600 mt-1.5 leading-relaxed">
+              Khởi tạo nhanh 3 nhà cung cấp mẫu (<strong>LK Hùng Phong</strong>,{' '}
+              <strong>NCC A Khải</strong>, <strong>LK Lê Tín</strong>) đầy đủ Màn hình & Pin để xem thử giao diện so sánh, hoặc tự thêm nhà cung cấp của bạn.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-2.5">
+            <button
+              type="button"
+              disabled={seeding}
+              onClick={handleSeedSamples}
+              className="inline-flex items-center gap-2 min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-sm font-semibold transition-colors"
+            >
+              <Database className="w-4 h-4" />
+              {seeding ? 'Đang khởi tạo...' : 'Khởi tạo 3 NCC mẫu'}
+            </button>
+            <button
+              type="button"
+              onClick={onOpenWholesaleAdmin}
+              className="inline-flex items-center gap-2 min-h-[44px] px-4 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-sm font-semibold transition-colors"
+            >
+              <Settings2 className="w-4 h-4" />
+              Tự nhập nhà cung cấp
+            </button>
+          </div>
+        </div>
+      ) : !isShowingResults ? (
+        /* ================= LAYER 1: BRAND CARDS GRID ================= */
+        <section aria-label="Chọn hãng điện thoại tra giá sỉ">
+          <div className="flex items-baseline justify-between gap-2 mb-3 px-0.5">
+            <h2 className="text-sm sm:text-base font-extrabold text-slate-900">
+              Chọn hãng điện thoại{' '}
+              <span className="text-slate-500 font-semibold text-xs sm:text-sm">
+                (
+                {activePartType === 'battery'
+                  ? 'Giá sỉ Pin'
+                  : activePartType === 'screen'
+                    ? 'Giá sỉ Màn hình'
+                    : 'Màn hình & Pin'}
+                )
+              </span>
+            </h2>
+            <span className="text-xs font-medium text-slate-500 tabular-nums">
+              {visibleBrandsList.length} hãng · {allModelGroupsForPartType.length} mã máy
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
+            {visibleBrandsList.map((brand) => {
+              const visual = BRAND_VISUAL_MAP[brand];
+              const BrandIcon = visual.Icon;
+              const uniqueCount = modelCountByBrand.get(brand) ?? 0;
+
+              return (
+                <button
+                  key={brand}
+                  type="button"
+                  onClick={() => setSelectedBrand(brand)}
+                  className={`group rounded-[12px] border ${visual.cardBg} ${visual.cardBorder} ${visual.cardHoverBorder} p-4 text-left transition-all hover:shadow-sm active:scale-[0.98] flex flex-col justify-between min-h-[132px] shadow-[0_1px_2px_rgba(15,23,42,0.04)]`}
+                >
+                  <div className="flex items-center justify-between gap-2 w-full">
+                    <span
+                      className={`w-11 h-11 rounded-full ${visual.circleBg} text-white ring-4 ${visual.circleRing} flex items-center justify-center shrink-0 shadow-xs`}
+                      aria-hidden="true"
+                    >
+                      <BrandIcon className="w-5 h-5 text-[18px]" />
+                    </span>
+                    <ChevronRight
+                      className={`w-4 h-4 opacity-45 group-hover:opacity-100 group-hover:translate-x-0.5 transition-all shrink-0 ${visual.textColor}`}
+                    />
+                  </div>
+
+                  <div className="mt-3.5">
+                    <div
+                      className={`text-base sm:text-[18px] font-extrabold leading-snug tracking-tight ${visual.textColor}`}
+                    >
+                      {visual.displayName}
+                    </div>
+                    <div className="text-xs sm:text-[13px] font-semibold text-slate-600 tabular-nums mt-0.5">
+                      {uniqueCount} mã máy
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      ) : (
+        /* ================= LAYER 2 & LAYER 3: 3-LEVEL ACCORDION VIEW ================= */
+        <div className="space-y-3">
+          {/* Compact Navigation Bar: "← Tất cả hãng" + Horizontal Quick Brand Tabs */}
+          <nav
+            aria-label="Điều hướng hãng điện thoại"
+            className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1 -mx-4 px-4 sm:mx-0 sm:px-0"
+          >
+            <button
+              type="button"
+              onClick={handleReturnToBrandGrid}
+              className="inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-xl bg-white border border-slate-200 text-sm font-semibold text-slate-700 hover:border-slate-400 hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 active:scale-[0.98]"
+            >
+              <ArrowLeft className="w-4 h-4 shrink-0" />
+              <span>Tất cả hãng</span>
+            </button>
+
+            {isSearching && (
+              <button
+                type="button"
+                onClick={() => setSelectedBrand(null)}
+                className={`inline-flex items-center gap-1.5 min-h-[40px] px-3.5 rounded-xl text-sm font-semibold transition-colors whitespace-nowrap shrink-0 active:scale-[0.98] ${
+                  selectedBrand === null
+                    ? 'bg-emerald-600 text-white shadow-xs'
+                    : 'bg-white border border-slate-200 text-slate-700 hover:border-emerald-300'
+                }`}
+              >
+                <span>Mọi hãng</span>
+                <span
+                  className={`text-xs tabular-nums ${
+                    selectedBrand === null ? 'text-emerald-100' : 'text-slate-400'
+                  }`}
+                >
+                  {searchMatchCountByBrand?.get('all') ?? 0}
+                </span>
+              </button>
+            )}
+
+            {visibleBrandsList.map((brand) => {
+              const isActive = selectedBrand === brand;
+              const visual = BRAND_VISUAL_MAP[brand];
+              const BrandIcon = visual.Icon;
+              const count = isSearching
+                ? (searchMatchCountByBrand?.get(brand) ?? 0)
+                : (modelCountByBrand.get(brand) ?? 0);
+
+              if (isSearching && count === 0 && !isActive) return null;
+
+              return (
+                <button
+                  key={brand}
+                  type="button"
+                  onClick={() => setSelectedBrand(brand)}
+                  className={`inline-flex items-center gap-1.5 min-h-[40px] px-3.5 rounded-xl text-sm font-semibold transition-colors whitespace-nowrap shrink-0 active:scale-[0.98] ${
+                    isActive
+                      ? `${visual.activeTabBg} shadow-xs`
+                      : 'bg-white border border-slate-200 text-slate-700 hover:border-slate-300'
+                  }`}
+                >
+                  <BrandIcon
+                    className={`w-3.5 h-3.5 text-[13px] shrink-0 ${
+                      isActive ? 'text-white' : visual.textColor
+                    }`}
+                  />
+                  <span>{visual.displayName}</span>
+                  <span
+                    className={`text-xs tabular-nums ${
+                      isActive ? 'text-white/80' : 'text-slate-400'
+                    }`}
+                  >
+                    {count}
+                  </span>
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* List Summary Bar + "Mở rộng tất cả / Thu gọn tất cả" Toggle */}
+          <div className="flex items-center justify-between gap-2 px-0.5">
+            <div className="flex items-center flex-wrap gap-2 text-xs sm:text-sm text-slate-600 min-w-0">
+              {activeBrandVisual && (
+                <span
+                  className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border font-bold text-xs ${activeBrandVisual.badgeBg} ${activeBrandVisual.badgeText} ${activeBrandVisual.badgeBorder}`}
+                >
+                  <activeBrandVisual.Icon className="w-3.5 h-3.5 text-[12px]" />
+                  {activeBrandVisual.displayName}
+                </span>
+              )}
+              <span className="truncate">
+                <strong className="text-slate-900 tabular-nums">
+                  {displayedModels.length}
+                </strong>{' '}
+                mã máy
+                {isSearching && (
+                  <>
+                    {' '}
+                    khớp <strong className="text-emerald-700">"{debouncedQuery.trim()}"</strong>
+                  </>
+                )}
+              </span>
+            </div>
+
+            {visibleModels.length > 0 && (
+              <button
+                type="button"
+                onClick={handleToggleExpandAll}
+                className="inline-flex items-center gap-1 min-h-[34px] px-2.5 rounded-lg text-xs font-semibold text-emerald-700 hover:text-emerald-800 hover:bg-emerald-50 transition-colors whitespace-nowrap shrink-0"
+              >
+                {areAllVisibleExpanded ? (
+                  <>
+                    <ChevronsDownUp className="w-3.5 h-3.5 shrink-0" />
+                    <span>Thu gọn tất cả</span>
+                  </>
+                ) : (
+                  <>
+                    <ChevronsUpDown className="w-3.5 h-3.5 shrink-0" />
+                    <span>Mở rộng tất cả</span>
+                  </>
+                )}
+              </button>
+            )}
+          </div>
+
+          {displayedModels.length === 0 ? (
+            /* Empty Results State */
+            <div className="bg-white rounded-[12px] border border-slate-200 p-8 text-center max-w-lg mx-auto">
+              <div className="w-11 h-11 rounded-xl bg-slate-100 text-slate-400 flex items-center justify-center mx-auto mb-3">
+                {activePartType === 'battery' ? (
+                  <BatteryCharging className="w-5 h-5" />
+                ) : (
+                  <Search className="w-5 h-5" />
+                )}
+              </div>
+              <h2 className="text-base font-bold text-slate-900">
+                {activePartType === 'battery' && partTypeCounts.battery === 0
+                  ? 'Chưa có bảng giá sỉ Pin nào'
+                  : 'Không tìm thấy mã máy phù hợp'}
+              </h2>
+              <p className="text-sm text-slate-600 mt-1 leading-relaxed">
+                {activePartType === 'battery' && partTypeCounts.battery === 0 ? (
+                  <>
+                    Hãy vào mục <strong>Quản lý NCC</strong> → tab <strong>Bảng giá Pin</strong> để dán danh sách giá pin từ các đại lý.
+                  </>
+                ) : (
+                  <>
+                    Thử gõ mã ngắn hơn như <strong>12 pm</strong>, <strong>a50</strong>,{' '}
+                    <strong>note 11</strong>, <strong>c11</strong> hoặc đổi bộ lọc loại linh kiện.
+                  </>
+                )}
+              </p>
+              <div className="mt-4 flex items-center justify-center gap-2 flex-wrap">
+                {activePartType === 'battery' && partTypeCounts.battery === 0 && (
+                  <button
+                    type="button"
+                    onClick={onOpenWholesaleAdmin}
+                    className="min-h-[40px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
+                  >
+                    Nhập bảng giá Pin ngay
+                  </button>
+                )}
+                {activePartType !== 'all' && (
+                  <button
+                    type="button"
+                    onClick={() => setActivePartType('all')}
+                    className="min-h-[40px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold"
+                  >
+                    Xem Tất cả (Màn hình & Pin)
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleReturnToBrandGrid}
+                  className="min-h-[40px] px-4 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-semibold"
+                >
+                  Quay lại lưới hãng
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
+              {/* LAYER 2 (Compact Model Rows) + LAYER 3 (Expandable Supplier Comparison) */}
+              <div className="space-y-2">
+                {visibleModels.map((group) => {
+                  const isExpanded = expandedKeys.has(group.key);
+                  const hasBothParts = Boolean(group.screenCard && group.batteryCard);
+                  const hasSharedModels = group.sharedModels.length > 1;
+                  const showBrandBadges = isSearching || group.brands.length > 1;
+
+                  return (
+                    <article
+                      key={group.key}
+                      className={`bg-white rounded-[12px] border overflow-hidden transition-all ${
+                        isExpanded
+                          ? 'border-slate-300 shadow-[0_2px_10px_rgba(15,23,42,0.06)]'
+                          : 'border-slate-200/90 hover:border-slate-300 shadow-[0_1px_2px_rgba(15,23,42,0.03)]'
+                      }`}
+                    >
+                      {/* LAYER 2 HEADER: Minimal Collapsed Model Row */}
+                      <button
+                        type="button"
+                        aria-expanded={isExpanded}
+                        onClick={() => handleToggleModel(group.key)}
+                        className={`w-full min-h-[60px] px-3.5 sm:px-4 py-3 text-left flex items-center justify-between gap-3 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-500 ${
+                          isExpanded ? 'bg-slate-50/70' : 'bg-white hover:bg-slate-50/50'
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center flex-wrap gap-x-2 gap-y-1.5">
+                            <h2 className="text-[15px] sm:text-base font-bold text-[#111827] leading-snug">
+                              {sanitizeUniformText(group.primaryTitle)}
+                            </h2>
+
+                            <div className="flex items-center flex-wrap gap-1.5">
+                              {/* Show Brand Badge when searching across brands or shared across brands */}
+                              {showBrandBadges &&
+                                group.brands.map((b) => {
+                                  const bv =
+                                    BRAND_VISUAL_MAP[b] || BRAND_VISUAL_MAP['Khác'];
+                                  return (
+                                    <span
+                                      key={b}
+                                      className={`inline-flex items-center px-1.5 py-0.5 rounded border text-[11px] font-bold whitespace-nowrap ${bv.badgeBg} ${bv.badgeText} ${bv.badgeBorder}`}
+                                    >
+                                      {bv.displayName}
+                                    </span>
+                                  );
+                                })}
+
+                              {/* Blue "Màn hình" badge */}
+                              {group.screenCard && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-200/80 text-[11px] font-bold whitespace-nowrap">
+                                  <Smartphone className="w-3 h-3 shrink-0" />
+                                  Màn hình
+                                </span>
+                              )}
+
+                              {/* Emerald "Pin" badge */}
+                              {group.batteryCard && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200/80 text-[11px] font-bold whitespace-nowrap">
+                                  <BatteryCharging className="w-3 h-3 shrink-0" />
+                                  Pin
+                                </span>
+                              )}
+
+                              {/* Supplier Count */}
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-600 text-[11px] font-semibold tabular-nums whitespace-nowrap">
+                                {group.supplierCount} NCC
+                              </span>
+                            </div>
+                          </div>
+
+                          {hasSharedModels && (
+                            <div className="mt-1 flex items-center gap-1.5 text-[11px] text-slate-500 leading-snug">
+                              <Layers
+                                className="w-3 h-3 text-slate-400 shrink-0"
+                                aria-hidden="true"
+                              />
+                              <span className="truncate">
+                                Dùng chung: {group.sharedModels.join(' · ')}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+
+                        <span
+                          className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition-all duration-200 ${
+                            isExpanded
+                              ? 'bg-slate-200/80 text-slate-800 rotate-180'
+                              : 'text-slate-400'
+                          }`}
+                          aria-hidden="true"
+                        >
+                          <ChevronDown className="w-4 h-4" />
+                        </span>
+                      </button>
+
+                      {/* LAYER 3 BODY: Detailed Cross-Supplier Comparison (Rendered ONLY when expanded) */}
+                      {isExpanded && (
+                        <div className="border-t border-slate-200/80">
+                          <div
+                            className={
+                              hasBothParts
+                                ? 'grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-slate-200/80'
+                                : 'grid grid-cols-1'
+                            }
+                          >
+                            {group.screenCard && (
+                              <WholesalePartDetailBlock
+                                card={group.screenCard}
+                                copiedRowKey={copiedRowKey}
+                                onCopyQuote={handleCopyQuote}
+                              />
+                            )}
+                            {group.batteryCard && (
+                              <WholesalePartDetailBlock
+                                card={group.batteryCard}
+                                copiedRowKey={copiedRowKey}
+                                onCopyQuote={handleCopyQuote}
+                              />
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </article>
+                  );
+                })}
+              </div>
+
+              {remainingCount > 0 && (
+                <div className="flex justify-center pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setVisibleLimit((prev) => prev + PAGE_SIZE)}
+                    className="inline-flex items-center gap-2 min-h-[44px] px-5 rounded-xl bg-white border border-slate-300 hover:border-emerald-400 hover:text-emerald-700 text-slate-800 text-sm font-bold transition-colors"
+                  >
+                    <ChevronDown className="w-4 h-4" />
+                    <span>Xem thêm ({remainingCount} mã máy còn lại)</span>
+                  </button>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
