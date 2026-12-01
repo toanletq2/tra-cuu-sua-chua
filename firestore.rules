@@ -1,0 +1,202 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: Default-deny all unmatched paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Hardened Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrapAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'toanle.tq2@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() || (isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    // --- Validation Blueprints (Anti-Update-Gap) ---
+    function isValidStoreSettings(data) {
+      return data.keys().hasAll(['shopName', 'hotline', 'zaloFooter', 'isPublic', 'updatedAt', 'updatedBy'])
+        && data.keys().hasOnly(['shopName', 'hotline', 'zaloFooter', 'isPublic', 'updatedAt', 'updatedBy'])
+        && data.shopName is string && data.shopName.size() >= 1 && data.shopName.size() <= 80
+        && data.hotline is string && data.hotline.size() >= 0 && data.hotline.size() <= 30
+        && data.zaloFooter is string && data.zaloFooter.size() >= 0 && data.zaloFooter.size() <= 200
+        && data.isPublic is bool && data.isPublic == true
+        && data.updatedAt is timestamp && data.updatedAt == request.time
+        && data.updatedBy is string && isValidId(data.updatedBy) && data.updatedBy == request.auth.uid;
+    }
+
+    function isValidCategoryColor(color) {
+      return color in ['blue', 'emerald', 'amber', 'violet', 'cyan', 'rose', 'slate'];
+    }
+
+    function isValidCategory(data) {
+      return data.keys().hasAll(['name', 'color', 'sortOrder', 'rawText', 'itemCount', 'isPublic', 'createdAt', 'updatedAt', 'updatedBy'])
+        && data.keys().hasOnly(['name', 'color', 'sortOrder', 'rawText', 'itemCount', 'isPublic', 'createdAt', 'updatedAt', 'updatedBy'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
+        && data.color is string && isValidCategoryColor(data.color)
+        && data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 999
+        && data.rawText is string && data.rawText.size() >= 0 && data.rawText.size() <= 50000
+        && data.itemCount is number && data.itemCount >= 0 && data.itemCount <= 1000
+        && data.isPublic is bool && data.isPublic == true
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp && data.updatedAt == request.time
+        && data.updatedBy is string && isValidId(data.updatedBy) && data.updatedBy == request.auth.uid;
+    }
+
+    function isValidPriceItem(data) {
+      return data.keys().hasAll(['categoryId', 'groupName', 'modelName', 'priceRaw', 'prices', 'sortOrder', 'isPublic', 'createdAt', 'updatedAt', 'updatedBy'])
+        && data.keys().hasOnly(['categoryId', 'groupName', 'modelName', 'priceRaw', 'prices', 'sortOrder', 'isPublic', 'createdAt', 'updatedAt', 'updatedBy'])
+        && data.categoryId is string && isValidId(data.categoryId)
+        && data.groupName is string && data.groupName.size() >= 0 && data.groupName.size() <= 120
+        && data.modelName is string && data.modelName.size() >= 1 && data.modelName.size() <= 150
+        && data.priceRaw is string && data.priceRaw.size() >= 1 && data.priceRaw.size() <= 200
+        && data.prices is list && data.prices.size() >= 1 && data.prices.size() <= 10
+        && data.prices[0] is string && data.prices[0].size() >= 1 && data.prices[0].size() <= 40
+        && data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 5000
+        && data.isPublic is bool && data.isPublic == true
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp && data.updatedAt == request.time
+        && data.updatedBy is string && isValidId(data.updatedBy) && data.updatedBy == request.auth.uid;
+    }
+
+    function isValidAdminRecord(data) {
+      return data.keys().hasAll(['email', 'role', 'createdAt', 'createdBy'])
+        && data.keys().hasOnly(['email', 'role', 'createdAt', 'createdBy'])
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 120
+        && data.email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$')
+        && data.role is string && data.role == 'admin'
+        && data.createdAt is timestamp
+        && data.createdBy is string && isValidId(data.createdBy) && data.createdBy == request.auth.uid;
+    }
+
+    // --- Collection: /settings/{settingId} ---
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId)
+        && settingId == 'store'
+        && (resource == null || existing().isPublic == true);
+      allow list: if false;
+
+      allow create: if isSignedIn()
+        && isValidId(settingId)
+        && settingId == 'store'
+        && isValidStoreSettings(incoming())
+        && isAdmin();
+
+      allow update: if isSignedIn()
+        && isValidId(settingId)
+        && settingId == 'store'
+        && isValidStoreSettings(incoming())
+        && (
+          isAdmin()
+          && incoming().diff(existing()).affectedKeys().hasOnly(['shopName', 'hotline', 'zaloFooter', 'updatedAt', 'updatedBy'])
+        );
+
+      allow delete: if false;
+    }
+
+    // --- Collection: /categories/{categoryId} ---
+    match /categories/{categoryId} {
+      allow get: if isValidId(categoryId) && (resource == null || existing().isPublic == true);
+      allow list: if resource.data.isPublic == true;
+
+      allow create: if isSignedIn()
+        && isValidId(categoryId)
+        && isValidCategory(incoming())
+        && incoming().createdAt == request.time
+        && isAdmin();
+
+      allow update: if isSignedIn()
+        && isValidId(categoryId)
+        && isValidCategory(incoming())
+        && incoming().createdAt == existing().createdAt
+        && (
+          isAdmin()
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'color', 'sortOrder', 'rawText', 'itemCount', 'updatedAt', 'updatedBy'])
+        );
+
+      allow delete: if isSignedIn()
+        && isValidId(categoryId)
+        && isAdmin();
+    }
+
+    // --- Collection: /priceItems/{itemId} ---
+    match /priceItems/{itemId} {
+      allow get: if isValidId(itemId) && (resource == null || existing().isPublic == true);
+      allow list: if resource.data.isPublic == true;
+
+      allow create: if isSignedIn()
+        && isValidId(itemId)
+        && isValidPriceItem(incoming())
+        && incoming().createdAt == request.time
+        && isAdmin()
+        && existsAfter(/databases/$(database)/documents/categories/$(incoming().categoryId));
+
+      allow update: if isSignedIn()
+        && isValidId(itemId)
+        && isValidPriceItem(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().categoryId == existing().categoryId
+        && (
+          isAdmin()
+          && incoming().diff(existing()).affectedKeys().hasOnly(['groupName', 'modelName', 'priceRaw', 'prices', 'sortOrder', 'updatedAt', 'updatedBy'])
+        );
+
+      allow delete: if isSignedIn()
+        && isValidId(itemId)
+        && isAdmin();
+    }
+
+    // --- Collection: /admins/{adminUid} ---
+    match /admins/{adminUid} {
+      allow get: if isSignedIn()
+        && isValidId(adminUid)
+        && (
+          (isVerifiedUser() && request.auth.uid == adminUid)
+          || isBootstrapAdmin()
+        );
+      allow list: if false;
+
+      allow create: if isSignedIn()
+        && isValidId(adminUid)
+        && isValidAdminRecord(incoming())
+        && incoming().createdAt == request.time
+        && isBootstrapAdmin();
+
+      allow update: if isSignedIn()
+        && isValidId(adminUid)
+        && isValidAdminRecord(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().createdBy == existing().createdBy
+        && isBootstrapAdmin()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email']);
+
+      allow delete: if isSignedIn()
+        && isValidId(adminUid)
+        && isBootstrapAdmin();
+    }
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "name": "Tra Cứu Giá Sửa Chữa Điện Thoại",
+  "description": "Ứng dụng tra cứu bảng giá sửa chữa điện thoại nhanh chóng, tối ưu cho di động, hỗ trợ tìm kiếm thông minh và quản trị bảng giá trực tiếp.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

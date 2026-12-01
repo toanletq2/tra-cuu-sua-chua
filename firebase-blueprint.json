@@ -1,0 +1,212 @@
+{
+  "entities": {
+    "StoreSettings": {
+      "title": "StoreSettings",
+      "description": "Public store display settings and latest price list update timestamp.",
+      "type": "object",
+      "properties": {
+        "shopName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Display name of the phone repair store."
+        },
+        "hotline": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 30,
+          "description": "Optional store hotline number for quotes."
+        },
+        "zaloFooter": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200,
+          "description": "Optional short note appended to copied Zalo quotes."
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Must be true so customers and staff can read store info without login."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the most recent price or settings update."
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the admin who last updated settings."
+        }
+      },
+      "required": ["shopName", "hotline", "zaloFooter", "isPublic", "updatedAt", "updatedBy"]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "Repair service category containing metadata and the raw text price table for quick admin re-editing.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Display name of the repair service category (e.g. Màn hình, Pin, Camera)."
+        },
+        "color": {
+          "type": "string",
+          "enum": ["blue", "emerald", "amber", "violet", "cyan", "rose", "slate"],
+          "description": "Semantic color key used to visually distinguish the category."
+        },
+        "sortOrder": {
+          "type": "number",
+          "description": "Display sort index (0 to 999)."
+        },
+        "rawText": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 50000,
+          "description": "Original raw multi-line price table text pasted by Admin."
+        },
+        "itemCount": {
+          "type": "number",
+          "description": "Count of parsed price items currently saved under this category."
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Must be true for public catalog lookup."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last update."
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the admin who created or last updated the category."
+        }
+      },
+      "required": ["name", "color", "sortOrder", "rawText", "itemCount", "isPublic", "createdAt", "updatedAt", "updatedBy"]
+    },
+    "PriceItem": {
+      "title": "PriceItem",
+      "description": "Individual parsed repair price record for a specific phone model under a service category.",
+      "type": "object",
+      "properties": {
+        "categoryId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Reference ID of the parent Category document."
+        },
+        "groupName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120,
+          "description": "Optional group header title parsed from the raw text (e.g. Dòng iPhone 12 Series)."
+        },
+        "modelName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 150,
+          "description": "Phone model name parsed before the colon."
+        },
+        "priceRaw": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "description": "Raw price text parsed after the colon."
+        },
+        "prices": {
+          "type": "array",
+          "description": "Bounded list (1 to 10 items) of individual price tiers split by dashes."
+        },
+        "sortOrder": {
+          "type": "number",
+          "description": "Order index within the category (0 to 5000)."
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Must be true for public catalog lookup."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last update."
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the admin who last wrote this item."
+        }
+      },
+      "required": ["categoryId", "groupName", "modelName", "priceRaw", "prices", "sortOrder", "isPublic", "createdAt", "updatedAt", "updatedBy"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Restricted RBAC document granting admin privileges to a specific user UID.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120,
+          "pattern": "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$",
+          "description": "Admin email address."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin"],
+          "description": "Role identifier, strictly 'admin'."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable server creation timestamp."
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the bootstrap admin who added this record."
+        }
+      },
+      "required": ["email", "role", "createdAt", "createdBy"]
+    }
+  },
+  "firestore": {
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/StoreSettings" },
+      "description": "Singleton public store settings document at /settings/store."
+    },
+    "/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/Category" },
+      "description": "Public repair service categories and their raw text tables."
+    },
+    "/priceItems/{itemId}": {
+      "schema": { "$ref": "#/entities/PriceItem" },
+      "description": "Public parsed phone repair price items linked to categories."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Private RBAC registry of authorized admin UIDs."
+    }
+  }
+}

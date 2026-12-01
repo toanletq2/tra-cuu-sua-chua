@@ -1,0 +1,818 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { signOut, User } from 'firebase/auth';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  Check,
+  Database,
+  Eye,
+  LogOut,
+  Pencil,
+  Plus,
+  RotateCcw,
+  Save,
+  Settings,
+  Trash2,
+  X,
+} from 'lucide-react';
+import {
+  CATEGORY_COLORS,
+  Category,
+  CategoryColor,
+  StoreSettings,
+  VALIDATION_LIMITS,
+} from '../types';
+import { CATEGORY_COLOR_MAP, getCategoryTheme } from '../lib/colors';
+import { auth } from '../lib/firebase';
+import {
+  createCategory,
+  deleteCategoryAndItems,
+  saveCategoryPriceTable,
+  saveStoreSettings,
+  seedDefaultCatalogToFirestore,
+  updateCategoryMeta,
+} from '../lib/firestoreService';
+import { parseRawPriceTable } from '../lib/parser';
+
+interface AdminDashboardProps {
+  user: User;
+  categories: Category[];
+  settings: StoreSettings | null;
+  hasFirestoreData: boolean;
+  onBackHome: () => void;
+  onNotify: (msg: string) => void;
+}
+
+export const AdminDashboard: React.FC<AdminDashboardProps> = ({
+  user,
+  categories,
+  settings,
+  hasFirestoreData,
+  onBackHome,
+  onNotify,
+}) => {
+  const [selectedCategoryId, setSelectedCategoryId] = useState<string>('');
+  const [draftText, setDraftText] = useState<string>('');
+  const [savingPrices, setSavingPrices] = useState(false);
+  const [seeding, setSeeding] = useState(false);
+
+  // Store settings form
+  const [showStoreSettings, setShowStoreSettings] = useState(false);
+  const [shopNameInput, setShopNameInput] = useState(settings?.shopName || 'Minh Tâm Mobile');
+  const [hotlineInput, setHotlineInput] = useState(settings?.hotline || '');
+  const [zaloFooterInput, setZaloFooterInput] = useState(settings?.zaloFooter || '');
+  const [savingSettings, setSavingSettings] = useState(false);
+
+  // Create / edit category form
+  const [showAddCategory, setShowAddCategory] = useState(false);
+  const [editingCategoryId, setEditingCategoryId] = useState<string | null>(null);
+  const [catNameInput, setCatNameInput] = useState('');
+  const [catColorInput, setCatColorInput] = useState<CategoryColor>('blue');
+  const [catOrderInput, setCatOrderInput] = useState<number>(0);
+  const [savingCategory, setSavingCategory] = useState(false);
+
+  // Delete confirmation (inline, never window.confirm)
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingCategory, setDeletingCategory] = useState(false);
+
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (settings) {
+      setShopNameInput(settings.shopName);
+      setHotlineInput(settings.hotline);
+      setZaloFooterInput(settings.zaloFooter);
+    }
+  }, [settings]);
+
+  // Select first category automatically when categories load
+  useEffect(() => {
+    if (categories.length === 0) {
+      setSelectedCategoryId('');
+      setDraftText('');
+      return;
+    }
+    const exists = categories.some((c) => c.id === selectedCategoryId);
+    if (!exists) {
+      const first = categories[0];
+      setSelectedCategoryId(first.id);
+      setDraftText(first.rawText);
+    }
+  }, [categories, selectedCategoryId]);
+
+  const selectedCategory = useMemo(
+    () => categories.find((c) => c.id === selectedCategoryId) || null,
+    [categories, selectedCategoryId]
+  );
+
+  const handleSelectCategory = (cat: Category) => {
+    setSelectedCategoryId(cat.id);
+    setDraftText(cat.rawText);
+    setActionError(null);
+    setConfirmDeleteId(null);
+  };
+
+  const hasUnsavedChanges = selectedCategory ? draftText !== selectedCategory.rawText : false;
+
+  const parseResult = useMemo(() => parseRawPriceTable(draftText), [draftText]);
+
+  const handleSavePrices = async () => {
+    if (!selectedCategory) return;
+    setSavingPrices(true);
+    setActionError(null);
+    try {
+      const { savedCount } = await saveCategoryPriceTable(
+        selectedCategory.id,
+        draftText,
+        settings
+      );
+      onNotify(`Đã lưu & cập nhật ${savedCount} model cho danh mục "${selectedCategory.name}"`);
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'Không thể lưu bảng giá. Vui lòng thử lại.'
+      );
+    } finally {
+      setSavingPrices(false);
+    }
+  };
+
+  const handleSeedDefault = async () => {
+    setSeeding(true);
+    setActionError(null);
+    try {
+      await seedDefaultCatalogToFirestore();
+      onNotify('Đã khởi tạo 6 danh mục và bảng giá mẫu lên hệ thống');
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'Không thể khởi tạo dữ liệu mẫu.'
+      );
+    } finally {
+      setSeeding(false);
+    }
+  };
+
+  const handleSaveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingSettings(true);
+    setActionError(null);
+    try {
+      await saveStoreSettings({
+        shopName: shopNameInput,
+        hotline: hotlineInput,
+        zaloFooter: zaloFooterInput,
+      });
+      onNotify('Đã cập nhật thông tin cửa hàng');
+      setShowStoreSettings(false);
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'Không thể lưu thông tin cửa hàng.'
+      );
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
+  const openAddCategory = () => {
+    setEditingCategoryId(null);
+    setCatNameInput('');
+    setCatColorInput('blue');
+    setCatOrderInput(categories.length);
+    setShowAddCategory(true);
+    setActionError(null);
+  };
+
+  const openEditCategory = (cat: Category) => {
+    setEditingCategoryId(cat.id);
+    setCatNameInput(cat.name);
+    setCatColorInput(cat.color);
+    setCatOrderInput(cat.sortOrder);
+    setShowAddCategory(true);
+    setActionError(null);
+  };
+
+  const handleSubmitCategory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!catNameInput.trim()) {
+      setActionError('Vui lòng nhập tên danh mục.');
+      return;
+    }
+    setSavingCategory(true);
+    setActionError(null);
+    try {
+      if (editingCategoryId) {
+        await updateCategoryMeta(editingCategoryId, {
+          name: catNameInput,
+          color: catColorInput,
+          sortOrder: catOrderInput,
+        });
+        onNotify(`Đã cập nhật danh mục "${catNameInput.trim()}"`);
+      } else {
+        const newId = await createCategory({
+          name: catNameInput,
+          color: catColorInput,
+          sortOrder: catOrderInput,
+        });
+        setSelectedCategoryId(newId);
+        setDraftText('');
+        onNotify(`Đã tạo danh mục mới "${catNameInput.trim()}"`);
+      }
+      setShowAddCategory(false);
+      setEditingCategoryId(null);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Không thể lưu danh mục.');
+    } finally {
+      setSavingCategory(false);
+    }
+  };
+
+  const handleDeleteCategory = async (categoryId: string) => {
+    setDeletingCategory(true);
+    setActionError(null);
+    try {
+      await deleteCategoryAndItems(categoryId, settings);
+      setConfirmDeleteId(null);
+      onNotify('Đã xóa danh mục và các dòng giá liên quan');
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Không thể xóa danh mục.');
+    } finally {
+      setDeletingCategory(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    await signOut(auth);
+  };
+
+  const pasteSampleSnippet = () => {
+    const sample = `Dòng iPhone 6 / 7 / 8:
+• iPhone 6 / 6s: 370k – 530k
+• iPhone 6 Plus: 450k – 850k
+• iPhone 7 Plus / 8 Plus: 450k – 950k
+
+Dòng iPhone 12 Series:
+• iPhone 12 / 12 Pro: 850k – 1.400k – 1.550k – 2.500k
+• iPhone 12 Pro Max: 950k – 1.650k – 2.100k – 3.900k`;
+    setDraftText((prev) => (prev.trim() ? `${prev.trim()}\n\n${sample}` : sample));
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-50 flex flex-col">
+      {/* Compact Sticky Admin Header */}
+      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={onBackHome}
+              className="inline-flex items-center gap-1.5 min-h-[40px] px-2.5 rounded-lg text-sm font-semibold text-slate-700 hover:bg-slate-100 hover:text-blue-700 transition-colors whitespace-nowrap shrink-0"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span className="hidden sm:inline">Trang tra cứu</span>
+            </button>
+            <span className="text-slate-300" aria-hidden="true">
+              /
+            </span>
+            <h1 className="text-base font-bold text-slate-900 truncate">
+              Quản trị bảng giá
+            </h1>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="hidden md:inline text-xs text-slate-500 truncate max-w-[200px]">
+              {user.email}
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowStoreSettings((v) => !v)}
+              className={`inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-lg text-xs sm:text-sm font-semibold border transition-colors whitespace-nowrap ${
+                showStoreSettings
+                  ? 'bg-blue-50 border-blue-200 text-blue-700'
+                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <Settings className="w-4 h-4" />
+              <span className="hidden sm:inline">Cửa hàng</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-lg text-xs sm:text-sm font-semibold text-slate-700 hover:bg-rose-50 hover:text-rose-700 transition-colors whitespace-nowrap"
+            >
+              <LogOut className="w-4 h-4" />
+              <span className="hidden sm:inline">Đăng xuất</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-5 sm:py-6 space-y-5">
+        {actionError && (
+          <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-sm flex items-start justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
+              <span>{actionError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActionError(null)}
+              className="text-rose-600 hover:text-rose-800"
+              aria-label="Đóng thông báo lỗi"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
+        {/* Store Settings Panel */}
+        {showStoreSettings && (
+          <section className="bg-white rounded-2xl border border-slate-200 p-5">
+            <div className="flex items-center justify-between mb-4">
+              <div>
+                <h2 className="text-base font-bold text-slate-900">Thông tin cửa hàng</h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Hiển thị trên tiêu đề trang tra cứu và tự động chèn vào tin nhắn Copy báo giá Zalo.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowStoreSettings(false)}
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                aria-label="Đóng cài đặt cửa hàng"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveSettings} className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  Tên cửa hàng
+                </label>
+                <input
+                  type="text"
+                  maxLength={VALIDATION_LIMITS.SHOP_NAME_MAX}
+                  value={shopNameInput}
+                  onChange={(e) => setShopNameInput(e.target.value)}
+                  placeholder="VD: Minh Tâm Mobile"
+                  className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  Hotline / Zalo (tuỳ chọn)
+                </label>
+                <input
+                  type="text"
+                  maxLength={VALIDATION_LIMITS.HOTLINE_MAX}
+                  value={hotlineInput}
+                  onChange={(e) => setHotlineInput(e.target.value)}
+                  placeholder="VD: 0909 123 456"
+                  className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  Ghi chú cuối báo giá Zalo
+                </label>
+                <input
+                  type="text"
+                  maxLength={VALIDATION_LIMITS.ZALO_FOOTER_MAX}
+                  value={zaloFooterInput}
+                  onChange={(e) => setZaloFooterInput(e.target.value)}
+                  placeholder="VD: Bảo hành 6 tháng · Lấy liền"
+                  className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+              <div className="md:col-span-3 flex justify-end">
+                <button
+                  type="submit"
+                  disabled={savingSettings}
+                  className="inline-flex items-center gap-2 min-h-[44px] px-5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-sm font-semibold transition-colors"
+                >
+                  <Save className="w-4 h-4" />
+                  {savingSettings ? 'Đang lưu...' : 'Lưu thông tin cửa hàng'}
+                </button>
+              </div>
+            </form>
+          </section>
+        )}
+
+        {/* First-time Database Seed Banner */}
+        {!hasFirestoreData && (
+          <section className="bg-blue-50/70 rounded-2xl border border-blue-200 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <h2 className="text-base font-bold text-slate-900">
+                Cơ sở dữ liệu chưa có bảng giá nào
+              </h2>
+              <p className="text-sm text-slate-600 mt-1">
+                Bạn có thể khởi tạo nhanh 6 danh mục phổ biến (Màn hình, Pin, Ép kính, Camera, Cụm sạc, Khác) kèm bảng giá mẫu để chỉnh sửa ngay.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={seeding}
+              onClick={handleSeedDefault}
+              className="inline-flex items-center justify-center gap-2 min-h-[46px] px-5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0"
+            >
+              <Database className="w-4 h-4" />
+              {seeding ? 'Đang khởi tạo...' : 'Khởi tạo bảng giá mẫu'}
+            </button>
+          </section>
+        )}
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {/* LEFT COLUMN: Category Management */}
+          <aside className="lg:col-span-4 bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-bold text-slate-900">Danh mục dịch vụ</h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Chọn danh mục để sửa bảng giá
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={openAddCategory}
+                className="inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-4 h-4" />
+                Thêm mới
+              </button>
+            </div>
+
+            {/* Inline Create / Edit Category Form */}
+            {showAddCategory && (
+              <form
+                onSubmit={handleSubmitCategory}
+                className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3.5"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-sm font-bold text-slate-900">
+                    {editingCategoryId ? 'Sửa danh mục' : 'Tạo danh mục mới'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAddCategory(false);
+                      setEditingCategoryId(null);
+                    }}
+                    className="text-slate-400 hover:text-slate-700"
+                    aria-label="Đóng biểu mẫu danh mục"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Tên danh mục
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={VALIDATION_LIMITS.CATEGORY_NAME_MAX}
+                    value={catNameInput}
+                    onChange={(e) => setCatNameInput(e.target.value)}
+                    placeholder="VD: Màn hình, Pin, Ép kính..."
+                    className="w-full min-h-[42px] px-3 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    Màu nhãn phân biệt
+                  </label>
+                  <div className="flex flex-wrap gap-2">
+                    {CATEGORY_COLORS.map((colorKey) => {
+                      const theme = CATEGORY_COLOR_MAP[colorKey];
+                      const active = catColorInput === colorKey;
+                      return (
+                        <button
+                          key={colorKey}
+                          type="button"
+                          onClick={() => setCatColorInput(colorKey)}
+                          className={`inline-flex items-center gap-1.5 min-h-[36px] px-2.5 rounded-lg text-xs font-semibold border transition-colors ${
+                            active
+                              ? `${theme.badgeBg} ${theme.badgeText} border-current`
+                              : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                          }`}
+                        >
+                          <span className={`w-2.5 h-2.5 rounded-xs ${theme.swatch}`} />
+                          {theme.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Thứ tự hiển thị (số nhỏ lên trước)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={999}
+                    value={catOrderInput}
+                    onChange={(e) => setCatOrderInput(Number(e.target.value) || 0)}
+                    className="w-28 min-h-[40px] px-3 rounded-lg border border-slate-300 bg-white text-sm font-mono tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAddCategory(false);
+                      setEditingCategoryId(null);
+                    }}
+                    className="min-h-[40px] px-3.5 rounded-lg text-xs font-semibold text-slate-600 hover:bg-slate-200/70"
+                  >
+                    Hủy
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingCategory}
+                    className="inline-flex items-center gap-1.5 min-h-[40px] px-4 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white text-xs font-semibold"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    {savingCategory ? 'Đang lưu...' : editingCategoryId ? 'Cập nhật' : 'Tạo danh mục'}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {/* Category List */}
+            {categories.length === 0 ? (
+              <div className="py-8 text-center text-sm text-slate-500">
+                Chưa có danh mục nào. Hãy bấm <strong>Thêm mới</strong> hoặc khởi tạo bảng giá mẫu ở trên.
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                {categories.map((cat) => {
+                  const theme = getCategoryTheme(cat.color);
+                  const isSelected = cat.id === selectedCategoryId;
+                  const isConfirmingDelete = confirmDeleteId === cat.id;
+
+                  return (
+                    <div
+                      key={cat.id}
+                      className={`rounded-xl border transition-colors ${
+                        isSelected
+                          ? 'bg-blue-50/60 border-blue-300'
+                          : 'bg-white border-slate-200/80 hover:border-slate-300'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 p-2.5">
+                        <button
+                          type="button"
+                          onClick={() => handleSelectCategory(cat)}
+                          className="flex-1 flex items-center gap-3 min-h-[40px] text-left min-w-0"
+                        >
+                          <span
+                            className={`w-3 h-3 rounded-xs shrink-0 ${theme.swatch}`}
+                            aria-hidden="true"
+                          />
+                          <div className="min-w-0">
+                            <div className="text-sm font-bold text-slate-900 truncate">
+                              {cat.name}
+                            </div>
+                            <div className="text-xs text-slate-500 font-mono tabular-nums">
+                              {cat.itemCount} model
+                            </div>
+                          </div>
+                        </button>
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => openEditCategory(cat)}
+                            aria-label={`Sửa danh mục ${cat.name}`}
+                            className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900 transition-colors"
+                          >
+                            <Pencil className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setConfirmDeleteId(isConfirmingDelete ? null : cat.id)
+                            }
+                            aria-label={`Xóa danh mục ${cat.name}`}
+                            className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg text-slate-500 hover:bg-rose-50 hover:text-rose-700 transition-colors"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {isConfirmingDelete && (
+                        <div className="px-3 pb-3 pt-2 border-t border-slate-200/80 flex items-center justify-between gap-2 bg-rose-50/60 rounded-b-xl">
+                          <span className="text-xs font-medium text-rose-800">
+                            Xóa "{cat.name}" và toàn bộ giá?
+                          </span>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-slate-600 hover:bg-white"
+                            >
+                              Hủy
+                            </button>
+                            <button
+                              type="button"
+                              disabled={deletingCategory}
+                              onClick={() => handleDeleteCategory(cat.id)}
+                              className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white disabled:opacity-60"
+                            >
+                              {deletingCategory ? 'Đang xóa...' : 'Xác nhận xóa'}
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </aside>
+
+          {/* RIGHT COLUMN: Smart Text Price Editor & Live Preview */}
+          <section className="lg:col-span-8 space-y-5">
+            {!selectedCategory ? (
+              <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center">
+                <p className="text-sm text-slate-600">
+                  Hãy chọn hoặc tạo một danh mục dịch vụ bên trái để dán và cập nhật bảng giá.
+                </p>
+              </div>
+            ) : (
+              <>
+                {/* Editor Card */}
+                <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-6 space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-xs font-semibold ${
+                            getCategoryTheme(selectedCategory.color).badgeBg
+                          } ${getCategoryTheme(selectedCategory.color).badgeText}`}
+                        >
+                          <span
+                            className={`w-1.5 h-1.5 rounded-xs ${
+                              getCategoryTheme(selectedCategory.color).swatch
+                            }`}
+                          />
+                          {selectedCategory.name}
+                        </span>
+                        {hasUnsavedChanges && (
+                          <span className="text-xs font-semibold text-amber-700">
+                            · Có thay đổi chưa lưu
+                          </span>
+                        )}
+                      </div>
+                      <h2 className="text-lg font-bold text-slate-900 mt-1">
+                        Dán bảng giá dạng văn bản thô
+                      </h2>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      {hasUnsavedChanges && (
+                        <button
+                          type="button"
+                          onClick={() => setDraftText(selectedCategory.rawText)}
+                          className="inline-flex items-center gap-1.5 min-h-[44px] px-3.5 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 text-sm font-semibold transition-colors whitespace-nowrap"
+                        >
+                          <RotateCcw className="w-4 h-4" />
+                          Hoàn tác
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={savingPrices}
+                        onClick={handleSavePrices}
+                        className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-sm font-semibold transition-colors whitespace-nowrap active:scale-[0.98]"
+                      >
+                        <Save className="w-4 h-4" />
+                        {savingPrices ? 'Đang lưu...' : 'Lưu & Cập nhật'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Format Hint */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 bg-slate-50 rounded-xl px-3.5 py-2.5 border border-slate-200/70">
+                    <span>
+                      Định dạng: Tiêu đề nhóm kết thúc bằng <strong className="font-mono">:</strong> · Dòng giá dạng{' '}
+                      <strong className="font-mono">• Tên máy: Giá 1 – Giá 2</strong>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={pasteSampleSnippet}
+                      className="text-blue-700 hover:text-blue-800 font-semibold underline underline-offset-2 whitespace-nowrap"
+                    >
+                      Chèn đoạn mẫu
+                    </button>
+                  </div>
+
+                  {/* Large Raw Textarea */}
+                  <div>
+                    <textarea
+                      value={draftText}
+                      onChange={(e) => setDraftText(e.target.value)}
+                      maxLength={VALIDATION_LIMITS.CATEGORY_RAW_TEXT_MAX}
+                      rows={13}
+                      spellCheck={false}
+                      placeholder={`Dòng iPhone 6 / 7 / 8:\n• iPhone 6 / 6s: 370k – 530k\n• iPhone 6 Plus: 450k – 850k\n\nDòng iPhone 12 Series:\n• iPhone 12 / 12 Pro: 850k – 1.400k – 1.550k – 2.500k\n• iPhone 12 Pro Max: 950k – 1.650k – 2.100k – 3.900k`}
+                      className="w-full rounded-xl border border-slate-300 bg-white p-4 font-mono text-sm leading-relaxed text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                    />
+                    <div className="mt-1.5 flex items-center justify-between text-xs text-slate-500 font-mono tabular-nums">
+                      <span>
+                        Nhận diện: <strong className="text-slate-900">{parseResult.items.length}</strong> model
+                        {parseResult.groups.length > 0 && ` · ${parseResult.groups.length} nhóm`}
+                      </span>
+                      <span>
+                        {draftText.length.toLocaleString('vi-VN')} /{' '}
+                        {VALIDATION_LIMITS.CATEGORY_RAW_TEXT_MAX.toLocaleString('vi-VN')} ký tự
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Live Smart Parser Preview Panel */}
+                <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-6 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+                    <div className="flex items-center gap-2">
+                      <Eye className="w-4 h-4 text-blue-600" />
+                      <h3 className="text-base font-bold text-slate-900">
+                        Xem trước (Preview)
+                      </h3>
+                    </div>
+                    <div className="text-sm font-semibold text-blue-700 font-mono tabular-nums">
+                      Đã nhận diện {parseResult.items.length} model máy
+                    </div>
+                  </div>
+
+                  {/* Skipped lines warning */}
+                  {parseResult.skipped.length > 0 && (
+                    <div className="rounded-xl bg-amber-50 border border-amber-200 p-3.5 space-y-2">
+                      <div className="flex items-center gap-2 text-xs font-bold text-amber-900">
+                        <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                        Bỏ qua {parseResult.skipped.length} dòng chưa đúng định dạng:
+                      </div>
+                      <ul className="space-y-1 text-xs text-amber-800">
+                        {parseResult.skipped.slice(0, 8).map((skip) => (
+                          <li key={skip.lineNumber} className="font-mono">
+                            Dòng {skip.lineNumber}: "{skip.content}" —{' '}
+                            <span className="font-sans">{skip.reason}</span>
+                          </li>
+                        ))}
+                        {parseResult.skipped.length > 8 && (
+                          <li className="font-sans text-amber-700">
+                            ...và {parseResult.skipped.length - 8} dòng khác.
+                          </li>
+                        )}
+                      </ul>
+                    </div>
+                  )}
+
+                  {parseResult.items.length === 0 ? (
+                    <div className="py-8 text-center text-sm text-slate-500">
+                      Chưa nhận diện được dòng giá nào. Hãy dán danh sách theo định dạng{' '}
+                      <span className="font-mono text-slate-700">Tên máy: Giá 1 – Giá 2</span> ở ô trên.
+                    </div>
+                  ) : (
+                    <div className="max-h-[420px] overflow-y-auto divide-y divide-slate-100 pr-1">
+                      {parseResult.items.map((row, idx) => (
+                        <div
+                          key={`${row.lineNumber}-${idx}`}
+                          className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            {row.groupName && (
+                              <div className="text-[11px] font-medium text-slate-400 truncate">
+                                {row.groupName}
+                              </div>
+                            )}
+                            <div className="text-sm font-bold text-slate-900">
+                              {row.modelName}
+                            </div>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                            {row.prices.map((price, pIdx) => (
+                              <span
+                                key={`${price}-${pIdx}`}
+                                className="px-2.5 py-1 rounded-md bg-slate-50 border border-slate-200/80 font-mono tabular-nums text-xs font-bold text-blue-700"
+                              >
+                                {price}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+          </section>
+        </div>
+      </main>
+    </div>
+  );
+};
