@@ -110,3 +110,89 @@ export function saveCatalogCache(data: {
     // Ignore storage quota or private-mode errors safely
   }
 }
+
+const RECENT_SEARCHES_KEY = 'pricecheck_recent_searches_v1';
+export const MAX_RECENT_SEARCHES = 10;
+
+export const DEFAULT_RECENT_MODELS: string[] = [
+  'iPhone 11',
+  'iPhone 12 Pro Max',
+  'iPhone 13 Pro Max',
+  'iPhone 14 Pro Max',
+  'iPhone 15 Pro Max',
+  'iPhone XS Max',
+  'iPhone XR',
+  'iPhone 12',
+  'iPhone 7 Plus',
+  'iPhone 8 Plus',
+];
+
+function normalizeForDedup(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/đ/g, 'd')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Load recent searches from localStorage.
+ * On very first visit (key absent), returns the 10 default popular models.
+ * If user explicitly cleared history, returns an empty array.
+ */
+export function loadRecentSearches(): string[] {
+  if (typeof window === 'undefined') return [...DEFAULT_RECENT_MODELS];
+  try {
+    const raw = window.localStorage.getItem(RECENT_SEARCHES_KEY);
+    if (raw === null) {
+      return [...DEFAULT_RECENT_MODELS];
+    }
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) {
+      return [...DEFAULT_RECENT_MODELS];
+    }
+    return parsed
+      .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+      .slice(0, MAX_RECENT_SEARCHES);
+  } catch {
+    return [...DEFAULT_RECENT_MODELS];
+  }
+}
+
+/**
+ * Add or promote a search term/model name to position #1, deduplicate, cap at 10, and persist.
+ */
+export function saveRecentSearchTerm(currentList: string[], rawTerm: string): string[] {
+  const cleanTerm = rawTerm.normalize('NFKC').normalize('NFC').replace(/\s+/g, ' ').trim();
+  if (!cleanTerm) return currentList;
+
+  const targetNorm = normalizeForDedup(cleanTerm);
+  const filtered = currentList.filter((entry) => normalizeForDedup(entry) !== targetNorm);
+  const nextList = [cleanTerm, ...filtered].slice(0, MAX_RECENT_SEARCHES);
+
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(RECENT_SEARCHES_KEY, JSON.stringify(nextList));
+    } catch {
+      // Ignore storage errors
+    }
+  }
+  return nextList;
+}
+
+/**
+ * Clear saved recent searches in localStorage.
+ */
+export function clearRecentSearches(): string[] {
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(RECENT_SEARCHES_KEY, JSON.stringify([]));
+    } catch {
+      // Ignore storage errors
+    }
+  }
+  return [];
+}
+

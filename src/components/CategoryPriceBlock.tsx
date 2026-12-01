@@ -11,6 +11,7 @@ interface CategoryPriceBlockProps {
   zaloFooter?: string;
   isAdmin?: boolean;
   onQuickEdit?: (item: PriceItem, category: Category) => void;
+  onItemInteracted?: (item: PriceItem) => void;
   onCopied: (message: string) => void;
 }
 
@@ -46,6 +47,7 @@ export const CategoryPriceBlock: React.FC<CategoryPriceBlockProps> = ({
   zaloFooter,
   isAdmin = false,
   onQuickEdit,
+  onItemInteracted,
   onCopied,
 }) => {
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -53,6 +55,7 @@ export const CategoryPriceBlock: React.FC<CategoryPriceBlockProps> = ({
   const Icon = getCategoryIcon(category.name);
 
   const handleCopy = async (item: PriceItem, singlePrice?: string) => {
+    onItemInteracted?.(item);
     const quoteText = formatZaloQuote(
       item,
       category.name,
@@ -127,9 +130,13 @@ export const CategoryPriceBlock: React.FC<CategoryPriceBlockProps> = ({
                   </div>
                 )}
 
-                <div className="text-[15px] sm:text-base font-bold text-slate-900 leading-snug">
+                <button
+                  type="button"
+                  onClick={() => onItemInteracted?.(item)}
+                  className="text-left text-[15px] sm:text-base font-bold text-slate-900 leading-snug hover:text-blue-700 transition-colors"
+                >
                   {sanitizeUniformText(item.modelName)}
-                </div>
+                </button>
 
                 {/* Price Tiers as crisp distinct pills/tags */}
                 <div className="mt-2 flex flex-wrap items-center gap-1.5">

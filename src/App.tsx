@@ -17,7 +17,13 @@ import { AdminLogin } from './components/AdminLogin';
 import { CategoryPriceBlock } from './components/CategoryPriceBlock';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { QuickEditModal } from './components/QuickEditModal';
-import { loadCatalogCache, saveCatalogCache } from './lib/cache';
+import {
+  clearRecentSearches,
+  loadCatalogCache,
+  loadRecentSearches,
+  saveCatalogCache,
+  saveRecentSearchTerm,
+} from './lib/cache';
 import { getCategoryIcon, getCategoryTheme } from './lib/colors';
 import {
   buildLocalFallbackCatalog,
@@ -39,17 +45,9 @@ import {
 } from './lib/parser';
 import { Category, PriceItem, StoreSettings } from './types';
 
-const POPULAR_SEARCH_MODELS = [
-  'iPhone 11',
-  '12 Pro Max',
-  '13 Pro Max',
-  '14 Pro Max',
-  'XS Max',
-  '6s',
-];
-
 const SEARCH_PAGE_SIZE = 30;
 const DEBOUNCE_MS = 150;
+const HISTORY_IDLE_SAVE_MS = 1500;
 
 function isAdminPath(): boolean {
   if (typeof window === 'undefined') return false;
@@ -101,6 +99,9 @@ function PriceLookupApp() {
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [activeCategoryId, setActiveCategoryId] = useState<string | null>(null);
   const [visibleLimit, setVisibleLimit] = useState<number>(SEARCH_PAGE_SIZE);
+  const [recentSearches, setRecentSearches] = useState<string[]>(() =>
+    loadRecentSearches()
+  );
 
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [copiedCombined, setCopiedCombined] = useState(false);
@@ -113,6 +114,8 @@ function PriceLookupApp() {
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const toastTimerRef = useRef<number | null>(null);
+  // Tracks queries already recorded (e.g. via Enter or Copy) to prevent duplicate idle recording
+  const recordedQueryRef = useRef<string>('');
 
   if (catalogError) {
     throw catalogError;
@@ -352,16 +355,95 @@ function PriceLookupApp() {
     return new Date(Math.max(...dates));
   }, [activeSettings, activeCategories]);
 
+  const recordSearchHistory = useCallback((term: string, markQuery?: string) => {
+    const clean = sanitizeUniformText(term).trim();
+    if (clean.length < 2) return;
+    setRecentSearches((prev) => saveRecentSearchTerm(prev, clean));
+    if (markQuery !== undefined) {
+      recordedQueryRef.current = markQuery.trim();
+    }
+  }, []);
+
+  // Condition 3: Record only after 1.5s typing pause AND at least 1 matching result
+  useEffect(() => {
+    const trimmedInput = searchQuery.trim();
+    const trimmedDebounced = debouncedQuery.trim();
+    if (
+      trimmedInput.length < 2 ||
+      trimmedInput !== trimmedDebounced ||
+      searchResults.length === 0 ||
+      recordedQueryRef.current === trimmedInput
+    ) {
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      // If all matched entries belong to one exact model name, prefer saving that clean model name
+      const uniqueModels = new Set(
+        searchResults.map((r) => sanitizeUniformText(r.item.modelName).trim())
+      );
+      const termToSave =
+        uniqueModels.size === 1 ? Array.from(uniqueModels)[0] : trimmedInput;
+      recordSearchHistory(termToSave, trimmedInput);
+    }, HISTORY_IDLE_SAVE_MS);
+
+    return () => window.clearTimeout(timer);
+  }, [searchQuery, debouncedQuery, searchResults, recordSearchHistory]);
+
+  // Condition 1: Record when user submits via Enter / Mobile keyboard Search button
+  const handleSearchSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = searchQuery.trim();
+    if (!trimmed) return;
+
+    setDebouncedQuery(trimmed);
+    const immediateMatches = searchPriceItems(
+      activeItems,
+      categoriesMap,
+      trimmed,
+      activeCategoryId ?? 'all'
+    );
+    if (immediateMatches.length > 0) {
+      const uniqueModels = new Set(
+        immediateMatches.map((r) => sanitizeUniformText(r.item.modelName).trim())
+      );
+      const termToSave =
+        uniqueModels.size === 1 ? Array.from(uniqueModels)[0] : trimmed;
+      recordSearchHistory(termToSave, trimmed);
+    } else if (trimmed.length >= 2) {
+      recordSearchHistory(trimmed, trimmed);
+    }
+    searchInputRef.current?.blur();
+  };
+
+  // Condition 2: Record exact canonical model name when user taps Copy or a model row
+  const handleItemInteracted = useCallback(
+    (item: PriceItem) => {
+      const canonicalName = sanitizeUniformText(item.modelName).trim();
+      if (!canonicalName) return;
+      recordSearchHistory(canonicalName, searchQuery.trim());
+    },
+    [recordSearchHistory, searchQuery]
+  );
+
   const handleQuickPickModel = (model: string) => {
     setActiveCategoryId(null);
     setSearchQuery(model);
     setDebouncedQuery(model); // Instant display without waiting 150ms
+    recordSearchHistory(model, model);
+  };
+
+  const handleClearHistory = () => {
+    setRecentSearches(clearRecentSearches());
+    recordedQueryRef.current = '';
+    showToast('Đã xóa lịch sử tra cứu');
   };
 
   const handleReturnToLanding = () => {
     setSearchQuery('');
     setDebouncedQuery('');
     setActiveCategoryId(null);
+    recordedQueryRef.current = '';
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -536,7 +618,7 @@ function PriceLookupApp() {
           </div>
 
           {/* Prominent Live Search Bar */}
-          <div className="pb-2.5">
+          <form onSubmit={handleSearchSubmit} className="pb-2.5">
             <div className="relative">
               <Search
                 className="w-5 h-5 text-blue-600 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
@@ -545,6 +627,7 @@ function PriceLookupApp() {
               <input
                 ref={searchInputRef}
                 type="search"
+                enterKeyHint="search"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Nhập tên máy cần tra giá... VD: 12 pm, 6s, 11 pro"
@@ -557,6 +640,7 @@ function PriceLookupApp() {
                   onClick={() => {
                     setSearchQuery('');
                     setDebouncedQuery('');
+                    recordedQueryRef.current = '';
                     searchInputRef.current?.focus();
                   }}
                   aria-label="Xóa từ khóa tìm kiếm"
@@ -566,32 +650,44 @@ function PriceLookupApp() {
                 </button>
               )}
             </div>
-          </div>
+          </form>
         </div>
       </header>
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 pt-4 pb-10">
         {!isShowingResults ? (
           /* ================= SEARCH-FIRST LANDING VIEW ================= */
-          <div className="space-y-6">
-            {/* Popular Quick-Search Model Suggestions */}
-            <section aria-label="Gợi ý dòng máy phổ biến">
-              <div className="text-xs font-bold text-slate-500 mb-2.5">
-                Tra nhanh dòng máy phổ biến
-              </div>
-              <div className="flex items-center gap-2 overflow-x-auto no-scrollbar -mx-4 px-4 sm:mx-0 sm:px-0 sm:flex-wrap pb-1">
-                {POPULAR_SEARCH_MODELS.map((model) => (
+          <div className="space-y-5">
+            {/* Recent Searches (10 smart chips, shown only when search input is empty) */}
+            {!searchQuery.trim() && recentSearches.length > 0 && (
+              <section aria-label="Tra cứu gần đây">
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <div className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600">
+                    <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0" aria-hidden="true" />
+                    <span>Tra cứu gần đây</span>
+                  </div>
                   <button
-                    key={model}
                     type="button"
-                    onClick={() => handleQuickPickModel(model)}
-                    className="inline-flex items-center min-h-[38px] px-3.5 rounded-full bg-white border border-slate-200/90 text-sm font-semibold text-slate-700 hover:border-blue-400 hover:text-blue-700 hover:bg-blue-50/50 active:scale-[0.97] transition-colors whitespace-nowrap shrink-0 shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
+                    onClick={handleClearHistory}
+                    className="text-xs font-medium text-slate-400 hover:text-rose-600 transition-colors whitespace-nowrap"
                   >
-                    {model}
+                    Xóa lịch sử
                   </button>
-                ))}
-              </div>
-            </section>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {recentSearches.map((model) => (
+                    <button
+                      key={model}
+                      type="button"
+                      onClick={() => handleQuickPickModel(model)}
+                      className="inline-flex items-center min-h-[32px] px-2.5 py-1 rounded-full bg-white border border-[#E5E7EB] text-xs sm:text-[13px] font-medium text-slate-700 hover:border-blue-400 hover:text-blue-700 hover:bg-blue-50/40 active:scale-[0.97] transition-colors whitespace-nowrap"
+                    >
+                      {model}
+                    </button>
+                  ))}
+                </div>
+              </section>
+            )}
 
             {/* Large Category Cards Grid */}
             <section aria-label="Danh mục dịch vụ sửa chữa">
@@ -837,6 +933,7 @@ function PriceLookupApp() {
                       zaloFooter={activeSettings.zaloFooter}
                       isAdmin={isLoggedInAdmin}
                       onQuickEdit={handleOpenQuickEdit}
+                      onItemInteracted={handleItemInteracted}
                       onCopied={showToast}
                     />
                   ))}
