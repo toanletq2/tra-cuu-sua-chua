@@ -220,80 +220,38 @@ type PartFilterMode = 'all' | WholesalePartType;
 interface GradeSubCardVisual {
   title: string;
   headerBg: string;
-  headerBorder: string;
-  leftBorder: string;
-  titleColor: string;
-  summaryTextColor: string;
-  summaryBg: string;
-  summaryBorder: string;
   isBattery: boolean;
 }
 
 const GRADE_SUBCARD_VISUAL: Record<WholesaleGrade, GradeSubCardVisual> = {
   lcd: {
     title: 'MÀN LCD / INCELL / QX',
-    headerBg: 'bg-[#EFF6FF]',
-    headerBorder: 'border-blue-200/75',
-    leftBorder: 'border-l-[#2563EB]',
-    titleColor: 'text-[#1D4ED8]',
-    summaryTextColor: 'text-[#1E40AF]',
-    summaryBg: 'bg-white/90',
-    summaryBorder: 'border-blue-200/80',
+    headerBg: 'bg-[#2563EB]',
     isBattery: false,
   },
   oled: {
     title: 'MÀN IC / OLED',
-    headerBg: 'bg-[#F5F3FF]',
-    headerBorder: 'border-violet-200/75',
-    leftBorder: 'border-l-[#7C3AED]',
-    titleColor: 'text-[#6D28D9]',
-    summaryTextColor: 'text-[#5B21B6]',
-    summaryBg: 'bg-white/90',
-    summaryBorder: 'border-violet-200/80',
+    headerBg: 'bg-[#D97706]',
     isBattery: false,
   },
   zin: {
     title: 'MÀN ZIN',
-    headerBg: 'bg-[#FFFBEB]',
-    headerBorder: 'border-amber-200/80',
-    leftBorder: 'border-l-[#D97706]',
-    titleColor: 'text-[#B45309]',
-    summaryTextColor: 'text-[#92400E]',
-    summaryBg: 'bg-white/90',
-    summaryBorder: 'border-amber-200/85',
+    headerBg: 'bg-[#7C3AED]',
     isBattery: false,
   },
   other: {
-    title: 'LOẠI KHÁC',
-    headerBg: 'bg-[#F1F5F9]',
-    headerBorder: 'border-slate-200/85',
-    leftBorder: 'border-l-[#475569]',
-    titleColor: 'text-[#334155]',
-    summaryTextColor: 'text-[#334155]',
-    summaryBg: 'bg-white/90',
-    summaryBorder: 'border-slate-200/90',
+    title: 'MÀN KHÁC',
+    headerBg: 'bg-[#475569]',
     isBattery: false,
   },
   bat_std: {
     title: 'PIN CHUẨN / THƯỜNG',
-    headerBg: 'bg-[#F0FDF4]',
-    headerBorder: 'border-emerald-200/75',
-    leftBorder: 'border-l-[#16A34A]',
-    titleColor: 'text-[#15803D]',
-    summaryTextColor: 'text-[#166534]',
-    summaryBg: 'bg-white/90',
-    summaryBorder: 'border-emerald-200/80',
+    headerBg: 'bg-[#16A34A]',
     isBattery: true,
   },
   bat_dlc: {
     title: 'PIN DLC / LOẠI TỐT',
-    headerBg: 'bg-[#F0FDFA]',
-    headerBorder: 'border-teal-200/75',
-    leftBorder: 'border-l-[#0D9488]',
-    titleColor: 'text-[#0F766E]',
-    summaryTextColor: 'text-[#115E59]',
-    summaryBg: 'bg-white/90',
-    summaryBorder: 'border-teal-200/80',
+    headerBg: 'bg-[#0D9488]',
     isBattery: true,
   },
 };
@@ -350,7 +308,7 @@ const WholesalePartDetailBlock: React.FC<WholesalePartDetailBlockProps> = ({
   if (nonEmptySections.length === 0) return null;
 
   return (
-    <div className="min-w-0 space-y-3">
+    <div className="min-w-0 space-y-4">
       {nonEmptySections.map((section) => {
         const visual = GRADE_SUBCARD_VISUAL[section.grade] || GRADE_SUBCARD_VISUAL.other;
         const sortedQuotes = [...section.quotes].sort((a, b) => {
@@ -364,60 +322,59 @@ const WholesalePartDetailBlock: React.FC<WholesalePartDetailBlockProps> = ({
           <section
             key={section.grade}
             aria-label={visual.title}
-            className={`min-w-0 bg-white rounded-[10px] border border-[#E2E8F0] border-l-4 ${visual.leftBorder} overflow-hidden shadow-xs`}
+            className="min-w-0 bg-white rounded-xl border border-slate-200/80 overflow-hidden shadow-sm"
           >
-            {/* Independent Grade Sub-Card Header */}
+            {/* High-Contrast Solid-Color Grade Header */}
             <div
-              className={`px-3 py-2 border-b ${visual.headerBg} ${visual.headerBorder} flex items-center justify-between gap-2`}
+              className={`rounded-t-xl px-3.5 py-2.5 ${visual.headerBg} flex items-center justify-between gap-2`}
             >
               <div className="flex items-center gap-1.5 min-w-0">
                 {visual.isBattery ? (
                   <BatteryCharging
-                    className={`w-3.5 h-3.5 shrink-0 ${visual.titleColor}`}
+                    className="w-4 h-4 shrink-0 text-white"
                     aria-hidden="true"
                   />
                 ) : (
                   <Smartphone
-                    className={`w-3.5 h-3.5 shrink-0 ${visual.titleColor}`}
+                    className="w-4 h-4 shrink-0 text-white"
                     aria-hidden="true"
                   />
                 )}
-                <h3
-                  className={`text-[11px] sm:text-xs font-extrabold tracking-wide uppercase truncate ${visual.titleColor}`}
-                >
+                <h3 className="text-xs sm:text-[13px] font-extrabold tracking-wide uppercase text-white truncate">
                   {visual.title}
                 </h3>
               </div>
 
-              <span
-                className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[11px] font-bold tabular-nums whitespace-nowrap shrink-0 ${visual.summaryBg} ${visual.summaryBorder} ${visual.summaryTextColor}`}
-              >
+              <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-white/20 text-white text-xs font-bold tabular-nums whitespace-nowrap shrink-0">
                 {distinctSupplierCount} NCC · Từ {lowestPriceText}
               </span>
             </div>
 
-            {/* Compact Supplier Quotes: Independent Vốn & Khách Prices + Customer Copy */}
-            <div className="divide-y divide-gray-100">
+            {/* Pure White Card Body with Compact 2-Row Supplier Items */}
+            <div className="bg-white divide-y divide-gray-100">
               {sortedQuotes.map((quote, qIdx) => {
                 const rowKey = `${card.key}-${section.grade}-${quote.supplierId}-${qIdx}`;
                 const dateInfo = formatCompactQuoteDate(quote.supplierUpdatedAt);
                 const isCopied = copiedRowKey === rowKey;
                 const isFirstCheapest = qIdx === 0 && quote.amount > 0;
                 const customerPrice = calculateCustomerPriceFromWholesale(quote.amount);
+                const secondaryMetaText = [
+                  quote.label ? sanitizeUniformText(quote.label) : '',
+                  quote.supplierNote ? sanitizeUniformText(quote.supplierNote) : '',
+                  dateInfo.text,
+                ]
+                  .filter(Boolean)
+                  .join(' · ');
 
                 return (
                   <div
                     key={rowKey}
-                    className={`px-3 py-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5 sm:gap-3 transition-colors ${
-                      isFirstCheapest
-                        ? 'bg-[#F0FDF4]'
-                        : 'bg-white hover:bg-slate-50/60'
-                    }`}
+                    className="px-3.5 py-2.5 bg-white hover:bg-slate-50/50 transition-colors"
                   >
-                    {/* Left / Top: Supplier Name + "Rẻ nhất" + Compact Date (& Subtype/Note) */}
-                    <div className="min-w-0 flex-1">
+                    {/* Row 1: Supplier Name + "Rẻ nhất" (Left) | Khách Badge + Copy + Pencil (Right) */}
+                    <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="text-[13.5px] sm:text-sm font-semibold text-[#1E293B] truncate">
+                        <span className="text-[15px] font-bold text-[#0F172A] truncate">
                           {sanitizeUniformText(quote.supplierName)}
                         </span>
                         {isFirstCheapest && (
@@ -425,41 +382,10 @@ const WholesalePartDetailBlock: React.FC<WholesalePartDetailBlockProps> = ({
                             Rẻ nhất
                           </span>
                         )}
-                        <span
-                          className={`text-[11px] shrink-0 whitespace-nowrap ${
-                            dateInfo.isStale
-                              ? 'text-amber-600 font-medium'
-                              : 'text-slate-400'
-                          }`}
-                        >
-                          {dateInfo.text}
-                        </span>
                       </div>
-                      {(quote.label || quote.supplierNote) && (
-                        <div className="flex items-center gap-1.5 text-[11px] text-slate-400 leading-tight mt-0.5 truncate">
-                          {quote.label && (
-                            <span className="font-medium text-slate-500">
-                              {quote.label}
-                            </span>
-                          )}
-                          {quote.supplierNote && (
-                            <span className="truncate">· {quote.supplierNote}</span>
-                          )}
-                        </div>
-                      )}
-                    </div>
 
-                    {/* Right / Bottom: Distinct Vốn & Khách Prices + Copy Button + Admin Pencil */}
-                    <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
-                      <span className="text-xs sm:text-[13px] font-medium text-[#475569] tabular-nums whitespace-nowrap">
-                        Vốn:{' '}
-                        <strong className="font-semibold text-[#475569]">
-                          {quote.displayPrice}
-                        </strong>
-                      </span>
-
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <span className="inline-flex items-center px-2 py-1 rounded-md bg-[#EFF6FF] border border-blue-200/80 text-xs sm:text-[13px] font-extrabold text-[#1D4ED8] tabular-nums whitespace-nowrap">
+                      <div className="flex items-center gap-1 shrink-0">
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-[#EFF6FF] border border-blue-200/80 text-xs sm:text-[13px] font-extrabold text-[#1D4ED8] tabular-nums whitespace-nowrap">
                           Khách: {customerPrice.displayPrice}
                         </span>
 
@@ -468,7 +394,7 @@ const WholesalePartDetailBlock: React.FC<WholesalePartDetailBlockProps> = ({
                           onClick={() => onCopyQuote(card, quote, rowKey)}
                           aria-label={`Copy giá báo khách ${customerPrice.displayPrice}`}
                           title={`Copy báo giá khách (${customerPrice.displayPrice})`}
-                          className={`min-h-[32px] min-w-[32px] flex items-center justify-center rounded-lg border transition-colors ${
+                          className={`min-h-[28px] min-w-[28px] w-7 h-7 flex items-center justify-center rounded-md border transition-colors ${
                             isCopied
                               ? 'bg-emerald-600 border-emerald-600 text-white'
                               : 'bg-white border-blue-200/90 text-[#1D4ED8] hover:bg-[#EFF6FF] hover:border-blue-300'
@@ -487,12 +413,31 @@ const WholesalePartDetailBlock: React.FC<WholesalePartDetailBlockProps> = ({
                             onClick={() => onQuickEditQuote(card, quote)}
                             aria-label={`Sửa nhanh giá ${quote.supplierName}`}
                             title={`Sửa nhanh giá ${quote.supplierName}`}
-                            className="min-h-[32px] min-w-[32px] flex items-center justify-center rounded-lg border border-slate-200/90 bg-white text-slate-500 hover:text-blue-700 hover:border-blue-300 hover:bg-blue-50/50 transition-colors"
+                            className="min-h-[28px] min-w-[28px] w-7 h-7 flex items-center justify-center rounded-md border border-slate-200/90 bg-white text-slate-500 hover:text-blue-700 hover:border-blue-300 hover:bg-blue-50/50 transition-colors"
                           >
                             <Pencil className="w-3.5 h-3.5" />
                           </button>
                         )}
                       </div>
+                    </div>
+
+                    {/* Row 2: Merged Secondary Metadata (Left) | Aligned Vốn Price (Right) */}
+                    <div className="flex items-center justify-between gap-2 mt-1">
+                      <span
+                        className={`text-xs truncate min-w-0 ${
+                          dateInfo.isStale ? 'text-gray-500' : 'text-gray-500'
+                        }`}
+                      >
+                        {secondaryMetaText}
+                      </span>
+
+                      <span
+                        className={`text-xs font-semibold text-gray-600 tabular-nums whitespace-nowrap shrink-0 ${
+                          isAdmin ? 'pr-[64px]' : 'pr-[32px]'
+                        }`}
+                      >
+                        Vốn: {quote.displayPrice}
+                      </span>
                     </div>
                   </div>
                 );
@@ -1388,12 +1333,6 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
                   const hasBothParts = Boolean(group.screenCard && group.batteryCard);
                   const hasSharedModels = group.sharedModels.length > 1;
                   const showBrandBadges = isSearching || group.brands.length > 1;
-                  const accentBrandKey =
-                    selectedBrand && group.brands.includes(selectedBrand)
-                      ? selectedBrand
-                      : group.brand;
-                  const accentVisual =
-                    BRAND_VISUAL_MAP[accentBrandKey] || BRAND_VISUAL_MAP['Khác'];
                   const cleanModelTitle = sanitizeUniformText(group.primaryTitle);
 
                   return (
@@ -1401,7 +1340,7 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
                       key={group.key}
                       className={`bg-white rounded-[12px] border overflow-hidden transition-all ${
                         isExpanded
-                          ? `${accentVisual.expandedBorder} ${accentVisual.expandedBorderLeft} shadow-md !my-3`
+                          ? 'border-slate-300 shadow-md !my-3'
                           : 'border-[#E5E7EB] hover:border-slate-300 shadow-[0_1px_2px_rgba(15,23,42,0.03)]'
                       }`}
                     >
@@ -1412,7 +1351,7 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
                         onClick={() => handleToggleModel(group.key, cleanModelTitle)}
                         className={`w-full min-h-[60px] px-3.5 sm:px-4 py-3 text-left flex items-center justify-between gap-3 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500 ${
                           isExpanded
-                            ? `${accentVisual.expandedHeaderBg} border-b border-slate-200/80`
+                            ? 'bg-white border-b border-slate-200'
                             : 'bg-white hover:bg-slate-50/60'
                         }`}
                       >
@@ -1492,15 +1431,15 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
                         </span>
                       </button>
 
-                      {/* LAYER 3 BODY: Independent Màn hình & Pin Sub-Cards + Bottom Collapse Bar */}
+                      {/* LAYER 3 BODY: Independent High-Contrast Grade Sub-Cards on Crisp Gray Canvas */}
                       {isExpanded && (
                         <div>
-                          <div className="p-3 sm:p-4 bg-[#F8FAFC]/70">
+                          <div className="p-[10px] sm:p-3.5 bg-[#F1F5F9]">
                             <div
                               className={
                                 hasBothParts
-                                  ? 'grid grid-cols-1 lg:grid-cols-2 gap-3 items-start'
-                                  : 'grid grid-cols-1 gap-3'
+                                  ? 'grid grid-cols-1 lg:grid-cols-2 gap-4 items-start'
+                                  : 'grid grid-cols-1 gap-4'
                               }
                             >
                               {group.screenCard && (
