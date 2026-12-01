@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { onAuthStateChanged, signOut, User } from 'firebase/auth';
 import {
   ArrowLeft,
+  ArrowLeftRight,
   Check,
   ChevronDown,
   ChevronRight,
@@ -10,7 +11,6 @@ import {
   Phone,
   Search,
   ShieldCheck,
-  Store,
   X,
 } from 'lucide-react';
 import { AdminDashboard } from './components/AdminDashboard';
@@ -671,26 +671,46 @@ function PriceLookupApp() {
                 </a>
               )}
 
-              {/* Admin-ONLY Wholesale Tab Switch (completely hidden for non-admins) */}
-              {isLoggedInAdmin && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    setHomeMode((prev) =>
-                      prev === 'wholesale' ? 'retail' : 'wholesale'
-                    )
-                  }
-                  aria-pressed={homeMode === 'wholesale'}
-                  className={`inline-flex items-center gap-1 min-h-[34px] sm:min-h-[36px] px-2.5 rounded-lg text-xs sm:text-sm font-bold transition-colors whitespace-nowrap shrink-0 ${
-                    homeMode === 'wholesale'
-                      ? 'bg-emerald-600 text-white shadow-2xs'
-                      : 'bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100'
-                  }`}
-                >
-                  <Store className="w-3.5 h-3.5 shrink-0" />
-                  <span>{homeMode === 'wholesale' ? 'Giá Lẻ' : 'Giá Sỉ'}</span>
-                </button>
-              )}
+              {/* Prominent IPHONE ⇄ ANDROID Mode Switch Button */}
+              {(() => {
+                const isWholesaleMode = isLoggedInAdmin && homeMode === 'wholesale';
+                return (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!isLoggedInAdmin) {
+                        navigateTo(true, 'retail');
+                        return;
+                      }
+                      setHomeMode((prev) =>
+                        prev === 'wholesale' ? 'retail' : 'wholesale'
+                      );
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }}
+                    aria-pressed={isWholesaleMode}
+                    aria-label={
+                      isLoggedInAdmin
+                        ? isWholesaleMode
+                          ? 'Đang ở chế độ ANDROID (Giá Sỉ) - Bấm để chuyển sang IPHONE (Giá Lẻ)'
+                          : 'Đang ở chế độ IPHONE (Giá Lẻ) - Bấm để chuyển sang ANDROID (Giá Sỉ)'
+                        : 'Chế độ IPHONE'
+                    }
+                    className={`inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[38px] px-3 sm:px-3.5 rounded-lg text-[15px] sm:text-base font-extrabold tracking-wide uppercase text-white shadow-xs transition-all whitespace-nowrap shrink-0 active:scale-[0.97] ${
+                      isWholesaleMode
+                        ? 'bg-[#059669] hover:bg-[#047857]'
+                        : 'bg-[#1D4ED8] hover:bg-[#1E40AF]'
+                    }`}
+                  >
+                    <span>{isWholesaleMode ? 'ANDROID' : 'IPHONE'}</span>
+                    {isLoggedInAdmin && (
+                      <ArrowLeftRight
+                        className="w-3.5 h-3.5 sm:w-4 sm:h-4 opacity-90 shrink-0"
+                        aria-hidden="true"
+                      />
+                    )}
+                  </button>
+                );
+              })()}
 
               <button
                 type="button"
