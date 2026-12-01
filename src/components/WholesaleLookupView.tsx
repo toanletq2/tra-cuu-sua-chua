@@ -10,12 +10,10 @@ import {
   Clock,
   Copy,
   Cpu,
-  Database,
   Layers,
   Pencil,
   Plus,
   Search,
-  Settings2,
   Smartphone,
   Store,
   X,
@@ -34,7 +32,6 @@ import {
 import { normalizeText, sanitizeUniformText } from '../lib/parser';
 import {
   buildWholesaleComparisonCards,
-  formatRelativeFreshness,
   groupComparisonCardsByModel,
   WholesaleComparisonCardData,
   WholesaleModelAccordionGroup,
@@ -43,21 +40,17 @@ import {
 import {
   quickDeleteWholesaleItem,
   quickUpsertWholesaleItem,
-  seedDefaultWholesaleSuppliers,
 } from '../lib/wholesaleService';
+import {
+  clearWholesaleRecentSearches,
+  loadWholesaleRecentSearches,
+  saveWholesaleRecentSearchTerm,
+} from '../lib/cache';
 import { WholesaleQuickEditModal } from './WholesaleQuickEditModal';
 
 const DEBOUNCE_MS = 150;
+const HISTORY_IDLE_SAVE_MS = 1500;
 const PAGE_SIZE = 40;
-
-const QUICK_SEARCH_EXAMPLES = [
-  '12 Pro Max',
-  '13 Pro Max',
-  'A50',
-  'Note 11',
-  'C11',
-  'Y20',
-];
 
 const AppleIcon: React.FC<{ className?: string }> = ({ className = 'w-5 h-5' }) => (
   <svg
@@ -86,6 +79,9 @@ interface BrandVisualConfig {
   cardBg: string;
   cardBorder: string;
   cardHoverBorder: string;
+  expandedBorderLeft: string;
+  expandedBorder: string;
+  expandedHeaderBg: string;
   circleBg: string;
   circleRing: string;
   textColor: string;
@@ -102,6 +98,9 @@ const BRAND_VISUAL_MAP: Record<WholesaleBrand, BrandVisualConfig> = {
     cardBg: 'bg-[#F8FAFC]',
     cardBorder: 'border-[#1E293B]/20',
     cardHoverBorder: 'hover:border-[#1E293B]',
+    expandedBorderLeft: 'border-l-[5px] border-l-[#1E293B]',
+    expandedBorder: 'border-slate-300',
+    expandedHeaderBg: 'bg-[#F8FAFC]',
     circleBg: 'bg-[#1E293B]',
     circleRing: 'ring-[#1E293B]/15',
     textColor: 'text-[#1E293B]',
@@ -116,6 +115,9 @@ const BRAND_VISUAL_MAP: Record<WholesaleBrand, BrandVisualConfig> = {
     cardBg: 'bg-[#EFF6FF]',
     cardBorder: 'border-[#1D4ED8]/20',
     cardHoverBorder: 'hover:border-[#1D4ED8]',
+    expandedBorderLeft: 'border-l-[5px] border-l-[#2563EB]',
+    expandedBorder: 'border-blue-300',
+    expandedHeaderBg: 'bg-[#EFF6FF]',
     circleBg: 'bg-[#1D4ED8]',
     circleRing: 'ring-[#1D4ED8]/15',
     textColor: 'text-[#1D4ED8]',
@@ -130,6 +132,9 @@ const BRAND_VISUAL_MAP: Record<WholesaleBrand, BrandVisualConfig> = {
     cardBg: 'bg-[#ECFDF5]',
     cardBorder: 'border-[#059669]/20',
     cardHoverBorder: 'hover:border-[#059669]',
+    expandedBorderLeft: 'border-l-[5px] border-l-[#059669]',
+    expandedBorder: 'border-emerald-300',
+    expandedHeaderBg: 'bg-[#ECFDF5]',
     circleBg: 'bg-[#059669]',
     circleRing: 'ring-[#059669]/15',
     textColor: 'text-[#059669]',
@@ -144,6 +149,9 @@ const BRAND_VISUAL_MAP: Record<WholesaleBrand, BrandVisualConfig> = {
     cardBg: 'bg-[#FFF7ED]',
     cardBorder: 'border-[#EA580C]/20',
     cardHoverBorder: 'hover:border-[#EA580C]',
+    expandedBorderLeft: 'border-l-[5px] border-l-[#EA580C]',
+    expandedBorder: 'border-orange-300',
+    expandedHeaderBg: 'bg-[#FFF7ED]',
     circleBg: 'bg-[#EA580C]',
     circleRing: 'ring-[#EA580C]/15',
     textColor: 'text-[#EA580C]',
@@ -158,6 +166,9 @@ const BRAND_VISUAL_MAP: Record<WholesaleBrand, BrandVisualConfig> = {
     cardBg: 'bg-[#FFFBEB]',
     cardBorder: 'border-[#D97706]/25',
     cardHoverBorder: 'hover:border-[#D97706]',
+    expandedBorderLeft: 'border-l-[5px] border-l-[#D97706]',
+    expandedBorder: 'border-amber-300',
+    expandedHeaderBg: 'bg-[#FFFBEB]',
     circleBg: 'bg-[#D97706]',
     circleRing: 'ring-[#D97706]/15',
     textColor: 'text-[#D97706]',
@@ -172,6 +183,9 @@ const BRAND_VISUAL_MAP: Record<WholesaleBrand, BrandVisualConfig> = {
     cardBg: 'bg-[#F0F9FF]',
     cardBorder: 'border-[#0284C7]/20',
     cardHoverBorder: 'hover:border-[#0284C7]',
+    expandedBorderLeft: 'border-l-[5px] border-l-[#0284C7]',
+    expandedBorder: 'border-sky-300',
+    expandedHeaderBg: 'bg-[#F0F9FF]',
     circleBg: 'bg-[#0284C7]',
     circleRing: 'ring-[#0284C7]/15',
     textColor: 'text-[#0284C7]',
@@ -186,6 +200,9 @@ const BRAND_VISUAL_MAP: Record<WholesaleBrand, BrandVisualConfig> = {
     cardBg: 'bg-[#F1F5F9]',
     cardBorder: 'border-[#475569]/20',
     cardHoverBorder: 'hover:border-[#475569]',
+    expandedBorderLeft: 'border-l-[5px] border-l-[#2563EB]',
+    expandedBorder: 'border-blue-300',
+    expandedHeaderBg: 'bg-[#EFF6FF]',
     circleBg: 'bg-[#475569]',
     circleRing: 'ring-[#475569]/15',
     textColor: 'text-[#475569]',
@@ -198,6 +215,109 @@ const BRAND_VISUAL_MAP: Record<WholesaleBrand, BrandVisualConfig> = {
 };
 
 type PartFilterMode = 'all' | WholesalePartType;
+
+interface GradeSubCardVisual {
+  title: string;
+  headerBg: string;
+  headerBorder: string;
+  leftBorder: string;
+  titleColor: string;
+  summaryTextColor: string;
+  summaryBg: string;
+  summaryBorder: string;
+  isBattery: boolean;
+}
+
+const GRADE_SUBCARD_VISUAL: Record<WholesaleGrade, GradeSubCardVisual> = {
+  lcd: {
+    title: 'MÀN LCD / INCELL / QX',
+    headerBg: 'bg-[#EFF6FF]',
+    headerBorder: 'border-blue-200/75',
+    leftBorder: 'border-l-[#2563EB]',
+    titleColor: 'text-[#1D4ED8]',
+    summaryTextColor: 'text-[#1E40AF]',
+    summaryBg: 'bg-white/90',
+    summaryBorder: 'border-blue-200/80',
+    isBattery: false,
+  },
+  oled: {
+    title: 'MÀN IC / OLED',
+    headerBg: 'bg-[#F5F3FF]',
+    headerBorder: 'border-violet-200/75',
+    leftBorder: 'border-l-[#7C3AED]',
+    titleColor: 'text-[#6D28D9]',
+    summaryTextColor: 'text-[#5B21B6]',
+    summaryBg: 'bg-white/90',
+    summaryBorder: 'border-violet-200/80',
+    isBattery: false,
+  },
+  zin: {
+    title: 'MÀN ZIN',
+    headerBg: 'bg-[#FFFBEB]',
+    headerBorder: 'border-amber-200/80',
+    leftBorder: 'border-l-[#D97706]',
+    titleColor: 'text-[#B45309]',
+    summaryTextColor: 'text-[#92400E]',
+    summaryBg: 'bg-white/90',
+    summaryBorder: 'border-amber-200/85',
+    isBattery: false,
+  },
+  other: {
+    title: 'LOẠI KHÁC',
+    headerBg: 'bg-[#F1F5F9]',
+    headerBorder: 'border-slate-200/85',
+    leftBorder: 'border-l-[#475569]',
+    titleColor: 'text-[#334155]',
+    summaryTextColor: 'text-[#334155]',
+    summaryBg: 'bg-white/90',
+    summaryBorder: 'border-slate-200/90',
+    isBattery: false,
+  },
+  bat_std: {
+    title: 'PIN CHUẨN / THƯỜNG',
+    headerBg: 'bg-[#F0FDF4]',
+    headerBorder: 'border-emerald-200/75',
+    leftBorder: 'border-l-[#16A34A]',
+    titleColor: 'text-[#15803D]',
+    summaryTextColor: 'text-[#166534]',
+    summaryBg: 'bg-white/90',
+    summaryBorder: 'border-emerald-200/80',
+    isBattery: true,
+  },
+  bat_dlc: {
+    title: 'PIN DLC / LOẠI TỐT',
+    headerBg: 'bg-[#F0FDFA]',
+    headerBorder: 'border-teal-200/75',
+    leftBorder: 'border-l-[#0D9488]',
+    titleColor: 'text-[#0F766E]',
+    summaryTextColor: 'text-[#115E59]',
+    summaryBg: 'bg-white/90',
+    summaryBorder: 'border-teal-200/80',
+    isBattery: true,
+  },
+};
+
+function formatCompactQuoteDate(date: Date | null | undefined): {
+  text: string;
+  isStale: boolean;
+} {
+  if (!date) return { text: 'Chưa rõ', isStale: true };
+  const now = new Date();
+  const diffMs = now.getTime() - date.getTime();
+  if (diffMs >= -60_000 && diffMs < 5 * 60_000) {
+    return { text: 'Vừa xong', isStale: false };
+  }
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfDate = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  const diffDays = Math.round((startOfToday - startOfDate) / (1000 * 60 * 60 * 24));
+
+  if (diffDays <= 0) return { text: 'Hôm nay', isStale: false };
+  if (diffDays === 1) return { text: 'Hôm qua', isStale: false };
+
+  const dd = String(date.getDate()).padStart(2, '0');
+  const mm = String(date.getMonth() + 1).padStart(2, '0');
+  return { text: `${dd}/${mm}`, isStale: diffDays >= 7 };
+}
 
 interface WholesalePartDetailBlockProps {
   card: WholesaleComparisonCardData;
@@ -221,166 +341,157 @@ const WholesalePartDetailBlock: React.FC<WholesalePartDetailBlockProps> = ({
   onCopyQuote,
   onQuickEditQuote,
 }) => {
-  const isBattery = card.partType === 'battery';
-  const distinctSuppliers = useMemo(() => {
-    const ids = new Set<string>();
-    for (const s of card.gradeSections) {
-      for (const q of s.quotes) ids.add(q.supplierId);
-    }
-    return ids.size;
-  }, [card]);
+  const nonEmptySections = useMemo(
+    () => card.gradeSections.filter((section) => section.quotes.length > 0),
+    [card.gradeSections]
+  );
+
+  if (nonEmptySections.length === 0) return null;
 
   return (
-    <div className="min-w-0 bg-white">
-      {/* Part Type Block Header (MÀN HÌNH vs PIN) */}
-      <div
-        className={`px-3.5 sm:px-4 py-2 border-b flex items-center justify-between gap-2 ${
-          isBattery
-            ? 'bg-emerald-50/75 border-emerald-200/70'
-            : 'bg-blue-50/70 border-blue-200/70'
-        }`}
-      >
-        <div className="flex items-center gap-1.5 min-w-0">
-          {isBattery ? (
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-600 text-white text-[11px] font-extrabold tracking-wide whitespace-nowrap">
-              <BatteryCharging className="w-3.5 h-3.5 shrink-0" />
-              PIN
-            </span>
-          ) : (
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-600 text-white text-[11px] font-extrabold tracking-wide whitespace-nowrap">
-              <Smartphone className="w-3.5 h-3.5 shrink-0" />
-              MÀN HÌNH
-            </span>
-          )}
-          <span
-            className={`text-xs font-semibold truncate ${
-              isBattery ? 'text-emerald-900' : 'text-blue-900'
-            }`}
+    <div className="min-w-0 space-y-3">
+      {nonEmptySections.map((section) => {
+        const visual = GRADE_SUBCARD_VISUAL[section.grade] || GRADE_SUBCARD_VISUAL.other;
+        const sortedQuotes = [...section.quotes].sort((a, b) => {
+          if (a.amount !== b.amount) return a.amount - b.amount;
+          return a.supplierName.localeCompare(b.supplierName, 'vi');
+        });
+        const distinctSupplierCount = new Set(sortedQuotes.map((q) => q.supplierId)).size;
+        const lowestPriceText = sortedQuotes[0]?.displayPrice ?? '';
+
+        return (
+          <section
+            key={section.grade}
+            aria-label={visual.title}
+            className={`min-w-0 bg-white rounded-[10px] border border-[#E2E8F0] border-l-4 ${visual.leftBorder} overflow-hidden shadow-xs`}
           >
-            {isBattery ? 'So sánh giá nhập Pin' : 'So sánh giá nhập Màn hình'}
-          </span>
-        </div>
-
-        <span className="text-[11px] font-semibold text-slate-500 tabular-nums whitespace-nowrap shrink-0">
-          {distinctSuppliers} NCC
-        </span>
-      </div>
-
-      {/* Grade Comparison Sections */}
-      <div className="divide-y divide-slate-100">
-        {card.gradeSections.map((section) => {
-          const meta = WHOLESALE_GRADE_META[section.grade];
-          return (
-            <div key={section.grade} className="p-3 sm:p-3.5 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <span
-                  className={`inline-flex items-center px-2 py-0.5 rounded border text-[11px] font-bold ${meta.badgeBg} ${meta.badgeText} ${meta.badgeBorder}`}
+            {/* Independent Grade Sub-Card Header */}
+            <div
+              className={`px-3 py-2 border-b ${visual.headerBg} ${visual.headerBorder} flex items-center justify-between gap-2`}
+            >
+              <div className="flex items-center gap-1.5 min-w-0">
+                {visual.isBattery ? (
+                  <BatteryCharging
+                    className={`w-3.5 h-3.5 shrink-0 ${visual.titleColor}`}
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <Smartphone
+                    className={`w-3.5 h-3.5 shrink-0 ${visual.titleColor}`}
+                    aria-hidden="true"
+                  />
+                )}
+                <h3
+                  className={`text-[11px] sm:text-xs font-extrabold tracking-wide uppercase truncate ${visual.titleColor}`}
                 >
-                  {meta.title}
-                </span>
-                <span className="text-[11px] font-medium text-slate-400 tabular-nums">
-                  {section.quotes.length} báo giá
-                </span>
+                  {visual.title}
+                </h3>
               </div>
 
-              <div className="space-y-1.5">
-                {section.quotes.map((quote, qIdx) => {
-                  const rowKey = `${card.key}-${section.grade}-${quote.supplierId}-${qIdx}`;
-                  const freshness = formatRelativeFreshness(quote.supplierUpdatedAt);
-                  const isCopied = copiedRowKey === rowKey;
+              <span
+                className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[11px] font-bold tabular-nums whitespace-nowrap shrink-0 ${visual.summaryBg} ${visual.summaryBorder} ${visual.summaryTextColor}`}
+              >
+                {distinctSupplierCount} NCC · Từ {lowestPriceText}
+              </span>
+            </div>
 
-                  return (
-                    <div
-                      key={rowKey}
-                      className={`rounded-lg px-3 py-2 flex items-center justify-between gap-2.5 border transition-colors ${
-                        quote.isCheapest
-                          ? 'bg-emerald-50/90 border-emerald-200/90'
-                          : 'bg-white border-slate-100 hover:border-slate-200'
-                      }`}
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center flex-wrap gap-1.5">
-                          <span
-                            className={`text-sm font-bold truncate ${
-                              quote.isCheapest ? 'text-emerald-950' : 'text-slate-900'
-                            }`}
-                          >
-                            {sanitizeUniformText(quote.supplierName)}
-                          </span>
-                          {quote.isCheapest && (
-                            <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[10px] font-bold tracking-wide whitespace-nowrap">
-                              Rẻ nhất
-                            </span>
-                          )}
-                          <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[11px] font-semibold">
-                            {quote.label}
-                          </span>
-                        </div>
+            {/* Compact Single-Row Supplier Quotes (Sorted Low -> High) */}
+            <div className="divide-y divide-gray-100">
+              {sortedQuotes.map((quote, qIdx) => {
+                const rowKey = `${card.key}-${section.grade}-${quote.supplierId}-${qIdx}`;
+                const dateInfo = formatCompactQuoteDate(quote.supplierUpdatedAt);
+                const isCopied = copiedRowKey === rowKey;
+                const isFirstCheapest = qIdx === 0 && quote.amount > 0;
 
-                        <div className="mt-0.5 flex items-center flex-wrap gap-x-2 gap-y-0.5 text-[11px]">
-                          <span
-                            className={`inline-flex items-center gap-1 ${
-                              freshness.isStale
-                                ? 'text-amber-700 font-semibold'
-                                : 'text-slate-500'
-                            }`}
-                          >
-                            <Clock className="w-3 h-3 shrink-0" aria-hidden="true" />
-                            {freshness.text}
-                          </span>
-                          {quote.supplierNote && (
-                            <span className="text-slate-400 truncate max-w-[180px]">
-                              · {quote.supplierNote}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-1.5 shrink-0">
+                return (
+                  <div
+                    key={rowKey}
+                    className={`px-3 py-2 flex items-center justify-between gap-2 transition-colors ${
+                      isFirstCheapest
+                        ? 'bg-[#F0FDF4]'
+                        : 'bg-white hover:bg-slate-50/60'
+                    }`}
+                  >
+                    {/* Left: Supplier Name + Compact Date (& Subtype tag) */}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-baseline gap-1.5 min-w-0">
+                        <span className="text-[13.5px] sm:text-sm font-semibold text-[#1E293B] truncate">
+                          {sanitizeUniformText(quote.supplierName)}
+                        </span>
                         <span
-                          className={`text-base font-extrabold tabular-nums mr-0.5 ${
-                            quote.isCheapest ? 'text-emerald-700' : 'text-slate-900'
+                          className={`text-[11px] shrink-0 whitespace-nowrap ${
+                            dateInfo.isStale
+                              ? 'text-amber-600 font-medium'
+                              : 'text-slate-400'
                           }`}
                         >
-                          {quote.displayPrice}
+                          {dateInfo.text}
                         </span>
+                      </div>
+                      {(quote.label || quote.supplierNote) && (
+                        <div className="flex items-center gap-1.5 text-[11px] text-slate-400 leading-tight mt-0.5 truncate">
+                          {quote.label && (
+                            <span className="font-medium text-slate-500">
+                              {quote.label}
+                            </span>
+                          )}
+                          {quote.supplierNote && (
+                            <span className="truncate">· {quote.supplierNote}</span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Right: Cheapest Badge + Aligned Tabular Price + Compact Actions */}
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {isFirstCheapest && (
+                        <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-[#16A34A] text-white text-[10px] font-bold tracking-wide whitespace-nowrap">
+                          Rẻ nhất
+                        </span>
+                      )}
+                      <span
+                        className={`text-sm sm:text-[15px] font-extrabold tabular-nums text-right min-w-[50px] ${
+                          isFirstCheapest ? 'text-[#15803D]' : 'text-[#0F172A]'
+                        }`}
+                      >
+                        {quote.displayPrice}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onCopyQuote(card, quote, rowKey)}
+                        aria-label={`Copy giá ${quote.supplierName}`}
+                        title="Copy báo giá"
+                        className={`min-h-[32px] min-w-[32px] flex items-center justify-center rounded-lg border transition-colors ${
+                          isCopied
+                            ? 'bg-emerald-600 border-emerald-600 text-white'
+                            : 'bg-white border-slate-200/90 text-slate-400 hover:text-emerald-700 hover:border-emerald-300'
+                        }`}
+                      >
+                        {isCopied ? (
+                          <Check className="w-3.5 h-3.5" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                      {isAdmin && (
                         <button
                           type="button"
-                          onClick={() => onCopyQuote(card, quote, rowKey)}
-                          aria-label={`Copy giá ${quote.supplierName}`}
-                          title="Copy báo giá"
-                          className={`min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg border transition-colors ${
-                            isCopied
-                              ? 'bg-emerald-600 border-emerald-600 text-white'
-                              : 'bg-white border-slate-200 text-slate-500 hover:text-emerald-700 hover:border-emerald-300'
-                          }`}
+                          onClick={() => onQuickEditQuote(card, quote)}
+                          aria-label={`Sửa nhanh giá ${quote.supplierName}`}
+                          title={`Sửa nhanh giá ${quote.supplierName}`}
+                          className="min-h-[32px] min-w-[32px] flex items-center justify-center rounded-lg border border-slate-200/90 bg-white text-slate-500 hover:text-blue-700 hover:border-blue-300 hover:bg-blue-50/50 transition-colors"
                         >
-                          {isCopied ? (
-                            <Check className="w-3.5 h-3.5" />
-                          ) : (
-                            <Copy className="w-3.5 h-3.5" />
-                          )}
+                          <Pencil className="w-3.5 h-3.5" />
                         </button>
-                        {isAdmin && (
-                          <button
-                            type="button"
-                            onClick={() => onQuickEditQuote(card, quote)}
-                            aria-label={`Sửa nhanh giá ${quote.supplierName}`}
-                            title={`Sửa nhanh giá ${quote.supplierName}`}
-                            className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 hover:text-blue-700 hover:border-blue-300 hover:bg-blue-50/50 transition-colors"
-                          >
-                            <Pencil className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                      </div>
+                      )}
                     </div>
-                  );
-                })}
-              </div>
+                  </div>
+                );
+              })}
             </div>
-          );
-        })}
-      </div>
+          </section>
+        );
+      })}
     </div>
   );
 };
@@ -399,7 +510,6 @@ interface WholesaleLookupViewProps {
   items: WholesaleItem[];
   loading: boolean;
   isAdmin: boolean;
-  onOpenWholesaleAdmin: () => void;
   onNotify: (msg: string) => void;
 }
 
@@ -408,7 +518,6 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
   items,
   loading,
   isAdmin,
-  onOpenWholesaleAdmin,
   onNotify,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
@@ -421,14 +530,18 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
   const [quickEditTarget, setQuickEditTarget] = useState<QuickEditModalTarget | null>(
     null
   );
-  const [seeding, setSeeding] = useState(false);
+  const [recentSearches, setRecentSearches] = useState<string[]>(() =>
+    loadWholesaleRecentSearches()
+  );
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const lastAutoExpandSignatureRef = useRef<string>('');
+  const recordedQueryRef = useRef<string>('');
 
   useEffect(() => {
     if (!searchQuery.trim()) {
       setDebouncedQuery('');
+      recordedQueryRef.current = '';
       return;
     }
     const timer = window.setTimeout(() => {
@@ -584,13 +697,47 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
     return visibleModels.every((m) => expandedKeys.has(m.key));
   }, [visibleModels, expandedKeys]);
 
-  const handleToggleModel = (modelKey: string) => {
+  // Anti-junk Rule #3: Save to wholesale recent history only after user stops typing for 1.5s
+  // AND there is at least 1 matching model in results.
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    if (!trimmed || trimmed !== debouncedQuery.trim()) return;
+    if (displayedModels.length === 0) return;
+
+    const normalizedSig = normalizeText(trimmed);
+    if (!normalizedSig || recordedQueryRef.current === normalizedSig) return;
+
+    const timer = window.setTimeout(() => {
+      const termToSave =
+        displayedModels.length === 1
+          ? sanitizeUniformText(displayedModels[0].primaryTitle)
+          : trimmed;
+      recordedQueryRef.current = normalizedSig;
+      setRecentSearches((prev) => saveWholesaleRecentSearchTerm(prev, termToSave));
+    }, HISTORY_IDLE_SAVE_MS);
+
+    return () => window.clearTimeout(timer);
+  }, [searchQuery, debouncedQuery, displayedModels]);
+
+  const handleToggleModel = (modelKey: string, canonicalModelTitle?: string) => {
+    const willExpand = !expandedKeys.has(modelKey);
     setExpandedKeys((prev) => {
       const next = new Set(prev);
       if (next.has(modelKey)) next.delete(modelKey);
       else next.add(modelKey);
       return next;
     });
+
+    // Anti-junk Rule #1: When user clicks to expand a model's details, save its standardized model name.
+    if (willExpand && canonicalModelTitle) {
+      const cleanTitle = sanitizeUniformText(canonicalModelTitle);
+      if (cleanTitle) {
+        setRecentSearches((prev) => saveWholesaleRecentSearchTerm(prev, cleanTitle));
+        if (searchQuery.trim()) {
+          recordedQueryRef.current = normalizeText(searchQuery.trim());
+        }
+      }
+    }
   };
 
   const handleToggleExpandAll = () => {
@@ -610,6 +757,7 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
     setSearchQuery('');
     setDebouncedQuery('');
     setSelectedBrand(null);
+    recordedQueryRef.current = '';
     searchInputRef.current?.focus();
   };
 
@@ -618,27 +766,22 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
     setDebouncedQuery('');
     setSelectedBrand(null);
     setExpandedKeys(new Set());
+    recordedQueryRef.current = '';
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const handleQuickPickExample = (term: string) => {
+  const handlePickRecentSearch = (term: string) => {
+    const cleanTerm = sanitizeUniformText(term);
+    if (!cleanTerm) return;
+    recordedQueryRef.current = normalizeText(cleanTerm);
+    setRecentSearches((prev) => saveWholesaleRecentSearchTerm(prev, cleanTerm));
     setSelectedBrand(null);
-    setSearchQuery(term);
-    setDebouncedQuery(term);
+    setSearchQuery(cleanTerm);
+    setDebouncedQuery(cleanTerm);
   };
 
-  const handleSeedSamples = async () => {
-    setSeeding(true);
-    try {
-      await seedDefaultWholesaleSuppliers();
-      onNotify('Đã khởi tạo 3 nhà cung cấp mẫu (đầy đủ Màn hình & Pin)');
-    } catch (err) {
-      onNotify(
-        err instanceof Error ? err.message : 'Không thể khởi tạo dữ liệu nhà cung cấp.'
-      );
-    } finally {
-      setSeeding(false);
-    }
+  const handleClearRecentSearches = () => {
+    setRecentSearches(clearWholesaleRecentSearches());
   };
 
   const handleCopyQuote = async (
@@ -790,34 +933,43 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    const trimmed = searchQuery.trim();
     setDebouncedQuery(searchQuery);
     searchInputRef.current?.blur();
+
+    // Anti-junk Rule #2: Save when user explicitly presses Enter / mobile Search button.
+    if (trimmed) {
+      const matchedCards = buildWholesaleComparisonCards(
+        items,
+        suppliersMap,
+        trimmed,
+        'all',
+        activePartType
+      );
+      const matchedGroups = groupComparisonCardsByModel(matchedCards);
+      const termToSave =
+        matchedGroups.length === 1
+          ? sanitizeUniformText(matchedGroups[0].primaryTitle)
+          : trimmed;
+      recordedQueryRef.current = normalizeText(trimmed);
+      setRecentSearches((prev) => saveWholesaleRecentSearchTerm(prev, termToSave));
+    }
   };
 
   const activeBrandVisual = selectedBrand ? BRAND_VISUAL_MAP[selectedBrand] : null;
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3">
       {/* Top Wholesale Search & Part Type Control Card */}
       <section className="bg-white rounded-[12px] border border-slate-200 p-4 space-y-3 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="min-w-0">
-            <h1 className="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight">
-              Tra cứu & So sánh Giá Sỉ
-            </h1>
-            <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-              {suppliers.length} nhà cung cấp · {partTypeCounts.screen} mã màn hình ·{' '}
-              {partTypeCounts.battery} mã pin
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onOpenWholesaleAdmin}
-            className="inline-flex items-center gap-1.5 min-h-[38px] px-3 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 active:scale-[0.98]"
-          >
-            <Settings2 className="w-3.5 h-3.5" />
-            <span>Quản lý NCC</span>
-          </button>
+        <div className="min-w-0">
+          <h1 className="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight">
+            Tra cứu & So sánh Giá Sỉ
+          </h1>
+          <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+            {suppliers.length} nhà cung cấp · {partTypeCounts.screen} mã màn hình ·{' '}
+            {partTypeCounts.battery} mã pin
+          </p>
         </div>
 
         {/* Instant Cross-Brand Search Bar */}
@@ -921,26 +1073,40 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
             </span>
           </button>
         </div>
+      </section>
 
-        {/* Compact Quick-Search Examples (shown only on Layer 1 Brand Grid) */}
-        {!isShowingResults && suppliers.length > 0 && (
-          <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
-            <span className="text-[11px] font-semibold text-slate-400 mr-0.5">
-              Tra nhanh:
+      {/* Ultra-Compact Single-Row Horizontal Recent Wholesale Searches (Hidden until >= 1 lookup, shown only when search input is empty) */}
+      {!searchQuery.trim() &&
+        !isShowingResults &&
+        suppliers.length > 0 &&
+        recentSearches.length > 0 && (
+          <div
+            aria-label="10 máy tra cứu giá sỉ gần nhất"
+            className="flex items-center gap-1.5 overflow-x-auto no-scrollbar whitespace-nowrap py-0.5 -mx-4 px-4 sm:mx-0 sm:px-0"
+          >
+            <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-400 shrink-0">
+              <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>Gần đây:</span>
             </span>
-            {QUICK_SEARCH_EXAMPLES.map((term) => (
+            {recentSearches.map((term) => (
               <button
                 key={term}
                 type="button"
-                onClick={() => handleQuickPickExample(term)}
-                className="min-h-[30px] px-2.5 py-0.5 rounded-lg bg-white border border-[#E5E7EB] text-xs font-medium text-slate-700 hover:border-emerald-400 hover:text-emerald-700 hover:bg-emerald-50/40 active:scale-[0.97] transition-colors whitespace-nowrap"
+                onClick={() => handlePickRecentSearch(term)}
+                className="inline-flex items-center px-2.5 py-1 rounded-full bg-white border border-[#E5E7EB] text-xs font-medium text-slate-700 hover:border-emerald-400 hover:text-emerald-700 hover:bg-emerald-50/40 active:scale-[0.97] transition-colors shrink-0"
               >
                 {term}
               </button>
             ))}
+            <button
+              type="button"
+              onClick={handleClearRecentSearches}
+              className="text-xs font-medium text-slate-400 hover:text-rose-600 px-1.5 py-1 transition-colors shrink-0"
+            >
+              Xóa
+            </button>
           </div>
         )}
-      </section>
 
       {/* Main Content Area */}
       {loading ? (
@@ -959,7 +1125,7 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
         </div>
       ) : suppliers.length === 0 ? (
         /* Empty State: No Suppliers Yet */
-        <div className="bg-white rounded-[12px] border border-slate-200 p-6 sm:p-8 text-center max-w-xl mx-auto space-y-4">
+        <div className="bg-white rounded-[12px] border border-slate-200 p-6 sm:p-8 text-center max-w-xl mx-auto space-y-3">
           <div className="w-12 h-12 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center mx-auto">
             <Store className="w-6 h-6" />
           </div>
@@ -968,28 +1134,8 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
               Chưa có bảng giá nhà cung cấp nào
             </h2>
             <p className="text-sm text-slate-600 mt-1.5 leading-relaxed">
-              Khởi tạo nhanh 3 nhà cung cấp mẫu (<strong>LK Hùng Phong</strong>,{' '}
-              <strong>NCC A Khải</strong>, <strong>LK Lê Tín</strong>) đầy đủ Màn hình & Pin để xem thử giao diện so sánh, hoặc tự thêm nhà cung cấp của bạn.
+              Vui lòng bấm nút <strong>Quản trị</strong> ở góc trên bên phải để thêm nhà cung cấp và nhập bảng giá sỉ Màn hình & Pin.
             </p>
-          </div>
-          <div className="flex flex-wrap items-center justify-center gap-2.5">
-            <button
-              type="button"
-              disabled={seeding}
-              onClick={handleSeedSamples}
-              className="inline-flex items-center gap-2 min-h-[44px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-sm font-semibold transition-colors"
-            >
-              <Database className="w-4 h-4" />
-              {seeding ? 'Đang khởi tạo...' : 'Khởi tạo 3 NCC mẫu'}
-            </button>
-            <button
-              type="button"
-              onClick={onOpenWholesaleAdmin}
-              className="inline-flex items-center gap-2 min-h-[44px] px-4 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-sm font-semibold transition-colors"
-            >
-              <Settings2 className="w-4 h-4" />
-              Tự nhập nhà cung cấp
-            </button>
           </div>
         </div>
       ) : !isShowingResults ? (
@@ -1194,7 +1340,8 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
               <p className="text-sm text-slate-600 mt-1 leading-relaxed">
                 {activePartType === 'battery' && partTypeCounts.battery === 0 ? (
                   <>
-                    Hãy vào mục <strong>Quản lý NCC</strong> → tab <strong>Bảng giá Pin</strong> để dán danh sách giá pin từ các đại lý.
+                    Hãy bấm nút <strong>Quản trị</strong> ở góc trên bên phải → chọn{' '}
+                    <strong>Bảng Giá Sỉ (NCC)</strong> → tab <strong>Bảng giá Pin</strong> để dán danh sách giá pin từ các đại lý.
                   </>
                 ) : (
                   <>
@@ -1204,15 +1351,6 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
                 )}
               </p>
               <div className="mt-4 flex items-center justify-center gap-2 flex-wrap">
-                {activePartType === 'battery' && partTypeCounts.battery === 0 && (
-                  <button
-                    type="button"
-                    onClick={onOpenWholesaleAdmin}
-                    className="min-h-[40px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
-                  >
-                    Nhập bảng giá Pin ngay
-                  </button>
-                )}
                 {activePartType !== 'all' && (
                   <button
                     type="button"
@@ -1233,36 +1371,51 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
             </div>
           ) : (
             <>
-              {/* LAYER 2 (Compact Model Rows) + LAYER 3 (Expandable Supplier Comparison) */}
+              {/* LAYER 2 (Compact Model Rows) + LAYER 3 (Prominent Full-Border Expanded Block) */}
               <div className="space-y-2">
                 {visibleModels.map((group) => {
                   const isExpanded = expandedKeys.has(group.key);
                   const hasBothParts = Boolean(group.screenCard && group.batteryCard);
                   const hasSharedModels = group.sharedModels.length > 1;
                   const showBrandBadges = isSearching || group.brands.length > 1;
+                  const accentBrandKey =
+                    selectedBrand && group.brands.includes(selectedBrand)
+                      ? selectedBrand
+                      : group.brand;
+                  const accentVisual =
+                    BRAND_VISUAL_MAP[accentBrandKey] || BRAND_VISUAL_MAP['Khác'];
+                  const cleanModelTitle = sanitizeUniformText(group.primaryTitle);
 
                   return (
                     <article
                       key={group.key}
                       className={`bg-white rounded-[12px] border overflow-hidden transition-all ${
                         isExpanded
-                          ? 'border-slate-300 shadow-[0_2px_10px_rgba(15,23,42,0.06)]'
-                          : 'border-slate-200/90 hover:border-slate-300 shadow-[0_1px_2px_rgba(15,23,42,0.03)]'
+                          ? `${accentVisual.expandedBorder} ${accentVisual.expandedBorderLeft} shadow-md !my-3`
+                          : 'border-[#E5E7EB] hover:border-slate-300 shadow-[0_1px_2px_rgba(15,23,42,0.03)]'
                       }`}
                     >
-                      {/* LAYER 2 HEADER: Minimal Collapsed Model Row */}
+                      {/* LAYER 2 / EXPANDED TOP HEADER */}
                       <button
                         type="button"
                         aria-expanded={isExpanded}
-                        onClick={() => handleToggleModel(group.key)}
-                        className={`w-full min-h-[60px] px-3.5 sm:px-4 py-3 text-left flex items-center justify-between gap-3 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-emerald-500 ${
-                          isExpanded ? 'bg-slate-50/70' : 'bg-white hover:bg-slate-50/50'
+                        onClick={() => handleToggleModel(group.key, cleanModelTitle)}
+                        className={`w-full min-h-[60px] px-3.5 sm:px-4 py-3 text-left flex items-center justify-between gap-3 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500 ${
+                          isExpanded
+                            ? `${accentVisual.expandedHeaderBg} border-b border-slate-200/80`
+                            : 'bg-white hover:bg-slate-50/60'
                         }`}
                       >
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center flex-wrap gap-x-2 gap-y-1.5">
-                            <h2 className="text-[15px] sm:text-base font-bold text-[#111827] leading-snug">
-                              {sanitizeUniformText(group.primaryTitle)}
+                            <h2
+                              className={`leading-snug text-[#111827] transition-all ${
+                                isExpanded
+                                  ? 'text-[16px] sm:text-[17px] font-extrabold tracking-tight'
+                                  : 'text-[15px] sm:text-base font-bold'
+                              }`}
+                            >
+                              {cleanModelTitle}
                             </h2>
 
                             <div className="flex items-center flex-wrap gap-1.5">
@@ -1320,7 +1473,7 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
                         <span
                           className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 transition-all duration-200 ${
                             isExpanded
-                              ? 'bg-slate-200/80 text-slate-800 rotate-180'
+                              ? 'bg-white/90 border border-slate-200/80 text-slate-800 rotate-180 shadow-2xs'
                               : 'text-slate-400'
                           }`}
                           aria-hidden="true"
@@ -1329,56 +1482,72 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
                         </span>
                       </button>
 
-                      {/* LAYER 3 BODY: Detailed Cross-Supplier Comparison (Rendered ONLY when expanded) */}
+                      {/* LAYER 3 BODY: Independent Màn hình & Pin Sub-Cards + Bottom Collapse Bar */}
                       {isExpanded && (
-                        <div className="border-t border-slate-200/80">
-                          <div
-                            className={
-                              hasBothParts
-                                ? 'grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-slate-200/80'
-                                : 'grid grid-cols-1'
-                            }
-                          >
-                            {group.screenCard && (
-                              <WholesalePartDetailBlock
-                                card={group.screenCard}
-                                isAdmin={isAdmin}
-                                copiedRowKey={copiedRowKey}
-                                onCopyQuote={handleCopyQuote}
-                                onQuickEditQuote={(card, quote) =>
-                                  handleOpenQuickEditQuote(group, card, quote)
-                                }
-                              />
-                            )}
-                            {group.batteryCard && (
-                              <WholesalePartDetailBlock
-                                card={group.batteryCard}
-                                isAdmin={isAdmin}
-                                copiedRowKey={copiedRowKey}
-                                onCopyQuote={handleCopyQuote}
-                                onQuickEditQuote={(card, quote) =>
-                                  handleOpenQuickEditQuote(group, card, quote)
-                                }
-                              />
+                        <div>
+                          <div className="p-3 sm:p-4 bg-[#F8FAFC]/70">
+                            <div
+                              className={
+                                hasBothParts
+                                  ? 'grid grid-cols-1 lg:grid-cols-2 gap-3 items-start'
+                                  : 'grid grid-cols-1 gap-3'
+                              }
+                            >
+                              {group.screenCard && (
+                                <WholesalePartDetailBlock
+                                  card={group.screenCard}
+                                  isAdmin={isAdmin}
+                                  copiedRowKey={copiedRowKey}
+                                  onCopyQuote={handleCopyQuote}
+                                  onQuickEditQuote={(card, quote) =>
+                                    handleOpenQuickEditQuote(group, card, quote)
+                                  }
+                                />
+                              )}
+                              {group.batteryCard && (
+                                <WholesalePartDetailBlock
+                                  card={group.batteryCard}
+                                  isAdmin={isAdmin}
+                                  copiedRowKey={copiedRowKey}
+                                  onCopyQuote={handleCopyQuote}
+                                  onQuickEditQuote={(card, quote) =>
+                                    handleOpenQuickEditQuote(group, card, quote)
+                                  }
+                                />
+                              )}
+                            </div>
+
+                            {/* Admin Quick Action: "+ Thêm báo giá từ NCC khác" */}
+                            {isAdmin && suppliers.length > 0 && (
+                              <div className="mt-3 pt-2.5 border-t border-slate-200/70 flex items-center justify-between gap-2">
+                                <span className="text-[11px] text-slate-500 hidden sm:inline">
+                                  Bấm icon bút để sửa nhanh từng NCC hoặc bổ sung đại lý mới
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenAddQuote(group)}
+                                  className="inline-flex items-center gap-1 min-h-[34px] px-2.5 rounded-lg text-xs font-bold text-emerald-700 hover:text-emerald-800 hover:bg-emerald-50 transition-colors whitespace-nowrap ml-auto"
+                                >
+                                  <Plus className="w-3.5 h-3.5 shrink-0" />
+                                  <span>Thêm báo giá từ NCC khác</span>
+                                </button>
+                              </div>
                             )}
                           </div>
 
-                          {/* Admin Quick Action Footer: "+ Thêm báo giá từ NCC khác" */}
-                          {isAdmin && suppliers.length > 0 && (
-                            <div className="px-3.5 sm:px-4 py-2 bg-slate-50/80 border-t border-slate-200/70 flex items-center justify-between gap-2">
-                              <span className="text-[11px] text-slate-500 hidden sm:inline">
-                                Bấm icon bút để sửa nhanh từng NCC hoặc bổ sung đại lý mới
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => handleOpenAddQuote(group)}
-                                className="inline-flex items-center gap-1 min-h-[34px] px-2.5 rounded-lg text-xs font-bold text-emerald-700 hover:text-emerald-800 hover:bg-emerald-50 transition-colors whitespace-nowrap ml-auto"
-                              >
-                                <Plus className="w-3.5 h-3.5 shrink-0" />
-                                <span>Thêm báo giá từ NCC khác</span>
-                              </button>
-                            </div>
-                          )}
+                          {/* Full-Width Bottom Collapse Bar for Long Mobile Lists */}
+                          <button
+                            type="button"
+                            onClick={() => handleToggleModel(group.key)}
+                            className="w-full min-h-[42px] px-4 py-2.5 bg-[#F8FAFC] hover:bg-slate-100 border-t border-slate-200/80 text-xs font-semibold text-slate-500 hover:text-slate-800 flex items-center justify-center gap-1.5 transition-colors active:bg-slate-200/60"
+                          >
+                            <span aria-hidden="true" className="text-[10px] leading-none">
+                              ▲
+                            </span>
+                            <span className="truncate">
+                              Thu gọn bảng giá {cleanModelTitle}
+                            </span>
+                          </button>
                         </div>
                       )}
                     </article>

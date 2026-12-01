@@ -196,3 +196,64 @@ export function clearRecentSearches(): string[] {
   return [];
 }
 
+const WHOLESALE_RECENT_SEARCHES_KEY = 'pricecheck_wholesale_recent_searches_v1';
+
+/**
+ * Load wholesale recent searches from localStorage (separate key from Retail).
+ * Returns an empty array when no history exists (no hardcoded defaults).
+ */
+export function loadWholesaleRecentSearches(): string[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(WHOLESALE_RECENT_SEARCHES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+      .slice(0, MAX_RECENT_SEARCHES);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Add or promote a wholesale model/query to position #1, deduplicate, cap at 10, and persist.
+ */
+export function saveWholesaleRecentSearchTerm(
+  currentList: string[],
+  rawTerm: string
+): string[] {
+  const cleanTerm = rawTerm.normalize('NFKC').normalize('NFC').replace(/\s+/g, ' ').trim();
+  if (!cleanTerm) return currentList;
+
+  const targetNorm = normalizeForDedup(cleanTerm);
+  const filtered = currentList.filter((entry) => normalizeForDedup(entry) !== targetNorm);
+  const nextList = [cleanTerm, ...filtered].slice(0, MAX_RECENT_SEARCHES);
+
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(
+        WHOLESALE_RECENT_SEARCHES_KEY,
+        JSON.stringify(nextList)
+      );
+    } catch {
+      // Ignore storage errors
+    }
+  }
+  return nextList;
+}
+
+/**
+ * Clear saved wholesale recent searches in localStorage.
+ */
+export function clearWholesaleRecentSearches(): string[] {
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.removeItem(WHOLESALE_RECENT_SEARCHES_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+  }
+  return [];
+}
