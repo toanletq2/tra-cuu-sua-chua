@@ -786,35 +786,34 @@ function PriceLookupApp() {
           />
         ) : !isShowingResults ? (
           /* ================= SEARCH-FIRST LANDING VIEW ================= */
-          <div className="space-y-5">
-            {/* Recent Searches (10 smart chips, shown only when search input is empty) */}
+          <div className="space-y-3">
+            {/* Ultra-Compact Single-Row Horizontal Recent Searches (shown only when search input is empty) */}
             {!searchQuery.trim() && recentSearches.length > 0 && (
-              <section aria-label="Tra cứu gần đây">
-                <div className="flex items-center justify-between gap-2 mb-2">
-                  <div className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600">
-                    <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0" aria-hidden="true" />
-                    <span>Tra cứu gần đây</span>
-                  </div>
+              <section
+                aria-label="Tra cứu gần đây"
+                className="flex items-center gap-1.5 overflow-x-auto no-scrollbar whitespace-nowrap my-2 -mx-4 px-4 sm:mx-0 sm:px-0"
+              >
+                <span className="inline-flex items-center gap-1 text-xs font-medium text-[#6B7280] shrink-0">
+                  <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>Gần đây:</span>
+                </span>
+                {recentSearches.slice(0, 10).map((model) => (
                   <button
+                    key={model}
                     type="button"
-                    onClick={handleClearHistory}
-                    className="text-xs font-medium text-slate-400 hover:text-rose-600 transition-colors whitespace-nowrap"
+                    onClick={() => handleQuickPickModel(model)}
+                    className="inline-flex items-center px-2.5 py-1 rounded-full bg-white border border-[#E5E7EB] text-xs font-medium text-slate-700 hover:border-blue-400 hover:text-blue-700 hover:bg-blue-50/40 active:scale-[0.97] transition-colors shrink-0"
                   >
-                    Xóa lịch sử
+                    {model}
                   </button>
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {recentSearches.map((model) => (
-                    <button
-                      key={model}
-                      type="button"
-                      onClick={() => handleQuickPickModel(model)}
-                      className="inline-flex items-center min-h-[32px] px-2.5 py-1 rounded-full bg-white border border-[#E5E7EB] text-xs sm:text-[13px] font-medium text-slate-700 hover:border-blue-400 hover:text-blue-700 hover:bg-blue-50/40 active:scale-[0.97] transition-colors whitespace-nowrap"
-                    >
-                      {model}
-                    </button>
-                  ))}
-                </div>
+                ))}
+                <button
+                  type="button"
+                  onClick={handleClearHistory}
+                  className="text-xs font-medium text-gray-400 hover:text-red-500 px-1.5 py-1 transition-colors shrink-0"
+                >
+                  Xóa
+                </button>
               </section>
             )}
 

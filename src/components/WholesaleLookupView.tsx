@@ -215,8 +215,6 @@ const BRAND_VISUAL_MAP: Record<WholesaleBrand, BrandVisualConfig> = {
   },
 };
 
-type PartFilterMode = 'all' | WholesalePartType;
-
 interface GradeSubCardVisual {
   title: string;
   headerBg: string;
@@ -476,7 +474,7 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
-  const [activePartType, setActivePartType] = useState<PartFilterMode>('all');
+  const activePartType: WholesalePartType = 'screen';
   const [selectedBrand, setSelectedBrand] = useState<WholesaleBrand | null>(null);
   const [visibleLimit, setVisibleLimit] = useState<number>(PAGE_SIZE);
   const [expandedKeys, setExpandedKeys] = useState<Set<string>>(() => new Set());
@@ -516,34 +514,17 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
     return map;
   }, [suppliers]);
 
-  // All comparison cards across both Screen & Battery for top switcher counts
-  const allComparisonCards = useMemo(
-    () => buildWholesaleComparisonCards(items, suppliersMap, '', 'all', 'all'),
+  // Screen-only comparison cards for wholesale lookup (battery data stays intact in Firestore/Admin)
+  const screenComparisonCards = useMemo(
+    () => buildWholesaleComparisonCards(items, suppliersMap, '', 'all', 'screen'),
     [items, suppliersMap]
   );
 
-  // Quick summary counts for the 3-button Part Type switcher ("Tất cả" | "Màn hình" | "Pin")
-  const partTypeCounts = useMemo(() => {
-    const screenCards = allComparisonCards.filter((c) => c.partType !== 'battery');
-    const batteryCards = allComparisonCards.filter((c) => c.partType === 'battery');
-    const allUnifiedModels = groupComparisonCardsByModel(allComparisonCards);
-    const screenModels = groupComparisonCardsByModel(screenCards);
-    const batteryModels = groupComparisonCardsByModel(batteryCards);
-    return {
-      all: allUnifiedModels.length,
-      screen: screenModels.length,
-      battery: batteryModels.length,
-    };
-  }, [allComparisonCards]);
-
-  // Unified model groups for the active partType filter ('all' | 'screen' | 'battery')
-  const allModelGroupsForPartType = useMemo<WholesaleModelAccordionGroup[]>(() => {
-    const filteredCards =
-      activePartType === 'all'
-        ? allComparisonCards
-        : allComparisonCards.filter((c) => c.partType === activePartType);
-    return groupComparisonCardsByModel(filteredCards);
-  }, [allComparisonCards, activePartType]);
+  // Unified screen model groups
+  const allModelGroupsForPartType = useMemo<WholesaleModelAccordionGroup[]>(
+    () => groupComparisonCardsByModel(screenComparisonCards),
+    [screenComparisonCards]
+  );
 
   // Exact unique model count per brand (matches Layer 2 row count 1-to-1)
   const modelCountByBrand = useMemo(() => {
@@ -781,14 +762,7 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
 
   const handleOpenAddQuote = (group: WholesaleModelAccordionGroup) => {
     if (!isAdmin || suppliers.length === 0) return;
-    const defaultPartType: WholesalePartType =
-      activePartType === 'battery'
-        ? 'battery'
-        : activePartType === 'screen'
-          ? 'screen'
-          : group.screenCard
-            ? 'screen'
-            : 'battery';
+    const defaultPartType: WholesalePartType = 'screen';
 
     // Prefer pre-selecting a supplier that does NOT yet have a quote for this model & partType
     const targetKeys = new Set<string>(
@@ -915,15 +889,14 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
 
   return (
     <div className="space-y-3">
-      {/* Top Wholesale Search & Part Type Control Card */}
+      {/* Top Wholesale Search Card */}
       <section className="bg-white rounded-[12px] border border-slate-200 p-4 space-y-3 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
         <div className="min-w-0">
           <h1 className="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight">
             Tra cứu & So sánh Giá Sỉ
           </h1>
           <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-            {suppliers.length} nhà cung cấp · {partTypeCounts.screen} mã màn hình ·{' '}
-            {partTypeCounts.battery} mã pin
+            {suppliers.length} nhà cung cấp · {allModelGroupsForPartType.length} mã màn hình
           </p>
         </div>
 
@@ -940,8 +913,8 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
               enterKeyHint="search"
               value={searchQuery}
               onChange={(e) => handleSearchChange(e.target.value)}
-              placeholder="Tìm mã máy so giá Màn hình & Pin... VD: 12 pm, a50, note 11, c11"
-              aria-label="Tìm kiếm giá sỉ màn hình và pin"
+              placeholder="Tìm mã máy so giá màn hình..."
+              aria-label="Tìm kiếm giá sỉ màn hình"
               className="w-full min-h-[48px] pl-11 pr-11 rounded-xl border border-slate-300 bg-[#F4F6F8]/80 focus:bg-white text-base font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 transition-colors"
             />
             {searchQuery && (
@@ -956,78 +929,6 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
             )}
           </div>
         </form>
-
-        {/* 3-Button Part Type Quick Switcher: Tất cả | Màn hình | Pin */}
-        <div
-          role="tablist"
-          aria-label="Chọn loại linh kiện giá sỉ"
-          className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-[#F4F6F8] border border-slate-200/90"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activePartType === 'all'}
-            onClick={() => setActivePartType('all')}
-            className={`inline-flex items-center justify-center gap-1.5 min-h-[38px] px-2.5 rounded-lg text-xs sm:text-sm font-bold transition-colors whitespace-nowrap ${
-              activePartType === 'all'
-                ? 'bg-slate-900 text-white shadow-2xs'
-                : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            <span>Tất cả</span>
-            <span
-              className={`text-[11px] tabular-nums ${
-                activePartType === 'all' ? 'text-slate-300' : 'text-slate-400'
-              }`}
-            >
-              {partTypeCounts.all}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activePartType === 'screen'}
-            onClick={() => setActivePartType('screen')}
-            className={`inline-flex items-center justify-center gap-1.5 min-h-[38px] px-2.5 rounded-lg text-xs sm:text-sm font-bold transition-colors whitespace-nowrap ${
-              activePartType === 'screen'
-                ? 'bg-blue-600 text-white shadow-2xs'
-                : 'text-slate-600 hover:text-blue-700'
-            }`}
-          >
-            <Smartphone className="w-3.5 h-3.5 shrink-0" />
-            <span>Màn hình</span>
-            <span
-              className={`text-[11px] tabular-nums ${
-                activePartType === 'screen' ? 'text-blue-100' : 'text-slate-400'
-              }`}
-            >
-              {partTypeCounts.screen}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activePartType === 'battery'}
-            onClick={() => setActivePartType('battery')}
-            className={`inline-flex items-center justify-center gap-1.5 min-h-[38px] px-2.5 rounded-lg text-xs sm:text-sm font-bold transition-colors whitespace-nowrap ${
-              activePartType === 'battery'
-                ? 'bg-emerald-600 text-white shadow-2xs'
-                : 'text-slate-600 hover:text-emerald-700'
-            }`}
-          >
-            <BatteryCharging className="w-3.5 h-3.5 shrink-0" />
-            <span>Pin</span>
-            <span
-              className={`text-[11px] tabular-nums ${
-                activePartType === 'battery' ? 'text-emerald-100' : 'text-slate-400'
-              }`}
-            >
-              {partTypeCounts.battery}
-            </span>
-          </button>
-        </div>
       </section>
 
       {/* Ultra-Compact Single-Row Horizontal Recent Wholesale Searches (Hidden until >= 1 lookup, shown only when search input is empty) */}
@@ -1089,7 +990,7 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
               Chưa có bảng giá nhà cung cấp nào
             </h2>
             <p className="text-sm text-slate-600 mt-1.5 leading-relaxed">
-              Vui lòng bấm nút <strong>Quản trị</strong> ở góc trên bên phải để thêm nhà cung cấp và nhập bảng giá sỉ Màn hình & Pin.
+              Vui lòng bấm nút <strong>Quản trị</strong> ở góc trên bên phải để thêm nhà cung cấp và nhập bảng giá sỉ màn hình.
             </p>
           </div>
         </div>
@@ -1098,16 +999,7 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
         <section aria-label="Chọn hãng điện thoại tra giá sỉ">
           <div className="flex items-baseline justify-between gap-2 mb-3 px-0.5">
             <h2 className="text-sm sm:text-base font-extrabold text-slate-900">
-              Chọn hãng điện thoại{' '}
-              <span className="text-slate-500 font-semibold text-xs sm:text-sm">
-                (
-                {activePartType === 'battery'
-                  ? 'Giá sỉ Pin'
-                  : activePartType === 'screen'
-                    ? 'Giá sỉ Màn hình'
-                    : 'Màn hình & Pin'}
-                )
-              </span>
+              Chọn hãng điện thoại
             </h2>
             <span className="text-xs font-medium text-slate-500 tabular-nums">
               {visibleBrandsList.length} hãng · {allModelGroupsForPartType.length} mã máy
@@ -1281,40 +1173,16 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
             /* Empty Results State */
             <div className="bg-white rounded-[12px] border border-slate-200 p-8 text-center max-w-lg mx-auto">
               <div className="w-11 h-11 rounded-xl bg-slate-100 text-slate-400 flex items-center justify-center mx-auto mb-3">
-                {activePartType === 'battery' ? (
-                  <BatteryCharging className="w-5 h-5" />
-                ) : (
-                  <Search className="w-5 h-5" />
-                )}
+                <Search className="w-5 h-5" />
               </div>
               <h2 className="text-base font-bold text-slate-900">
-                {activePartType === 'battery' && partTypeCounts.battery === 0
-                  ? 'Chưa có bảng giá sỉ Pin nào'
-                  : 'Không tìm thấy mã máy phù hợp'}
+                Không tìm thấy mã máy phù hợp
               </h2>
               <p className="text-sm text-slate-600 mt-1 leading-relaxed">
-                {activePartType === 'battery' && partTypeCounts.battery === 0 ? (
-                  <>
-                    Hãy bấm nút <strong>Quản trị</strong> ở góc trên bên phải → chọn{' '}
-                    <strong>Bảng Giá Sỉ (NCC)</strong> → tab <strong>Bảng giá Pin</strong> để dán danh sách giá pin từ các đại lý.
-                  </>
-                ) : (
-                  <>
-                    Thử gõ mã ngắn hơn như <strong>12 pm</strong>, <strong>a50</strong>,{' '}
-                    <strong>note 11</strong>, <strong>c11</strong> hoặc đổi bộ lọc loại linh kiện.
-                  </>
-                )}
+                Thử gõ mã ngắn hơn như <strong>12 pm</strong>, <strong>a50</strong>,{' '}
+                <strong>note 11</strong>, <strong>c11</strong>.
               </p>
               <div className="mt-4 flex items-center justify-center gap-2 flex-wrap">
-                {activePartType !== 'all' && (
-                  <button
-                    type="button"
-                    onClick={() => setActivePartType('all')}
-                    className="min-h-[40px] px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold"
-                  >
-                    Xem Tất cả (Màn hình & Pin)
-                  </button>
-                )}
                 <button
                   type="button"
                   onClick={handleReturnToBrandGrid}
@@ -1382,22 +1250,6 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
                                     </span>
                                   );
                                 })}
-
-                              {/* Blue "Màn hình" badge */}
-                              {group.screenCard && (
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-200/80 text-[11px] font-bold whitespace-nowrap">
-                                  <Smartphone className="w-3 h-3 shrink-0" />
-                                  Màn hình
-                                </span>
-                              )}
-
-                              {/* Emerald "Pin" badge */}
-                              {group.batteryCard && (
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200/80 text-[11px] font-bold whitespace-nowrap">
-                                  <BatteryCharging className="w-3 h-3 shrink-0" />
-                                  Pin
-                                </span>
-                              )}
 
                               {/* Supplier Count */}
                               <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-600 text-[11px] font-semibold tabular-nums whitespace-nowrap">
