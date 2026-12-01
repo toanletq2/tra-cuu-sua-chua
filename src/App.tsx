@@ -761,6 +761,7 @@ function PriceLookupApp() {
             suppliers={wholesaleSuppliers}
             items={wholesaleItems}
             loading={loadingWholesale}
+            isAdmin={isLoggedInAdmin}
             onOpenWholesaleAdmin={() => navigateTo(true, 'wholesale')}
             onNotify={showToast}
           />

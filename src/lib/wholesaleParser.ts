@@ -965,6 +965,7 @@ export function parseWholesaleRawTable(
 // --- SEARCH & CROSS-SUPPLIER COMPARISON ENGINE ---
 
 export interface WholesaleSupplierQuoteRow {
+  itemId: string;
   supplierId: string;
   supplierName: string;
   supplierNote: string;
@@ -1176,6 +1177,7 @@ export function buildWholesaleComparisonCards(
 
       for (const priceEntry of item.entries) {
         const quoteRow: WholesaleSupplierQuoteRow = {
+          itemId: item.id,
           supplierId: supplier.id,
           supplierName: supplier.name,
           supplierNote: supplier.note,
@@ -1432,7 +1434,7 @@ export function groupComparisonCardsByModel(
 }
 
 /**
- * Format relative freshness label for supplier price updates (e.g. "Hôm nay", "Hôm qua", "2 ngày trước").
+ * Format relative freshness label for supplier price updates (e.g. "Vừa xong", "Hôm nay", "Hôm qua", "2 ngày trước").
  */
 export function formatRelativeFreshness(date: Date | null | undefined): {
   text: string;
@@ -1440,6 +1442,11 @@ export function formatRelativeFreshness(date: Date | null | undefined): {
 } {
   if (!date) return { text: 'Chưa rõ ngày', isStale: true };
   const now = new Date();
+  const diffMs = now.getTime() - date.getTime();
+  if (diffMs >= -60_000 && diffMs < 5 * 60_000) {
+    return { text: 'Vừa xong', isStale: false };
+  }
+
   const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   const startOfDate = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
   const diffDays = Math.round((startOfToday - startOfDate) / (1000 * 60 * 60 * 24));
@@ -1453,4 +1460,297 @@ export function formatRelativeFreshness(date: Date | null | undefined): {
   }
   const months = Math.floor(diffDays / 30);
   return { text: `${months} tháng trước`, isStale: true };
+}
+
+// --- INLINE QUICK EDIT HELPERS & 2-WAY RAW TEXT SYNC ---
+
+const DEFAULT_GRADE_CANONICAL_LABEL: Record<WholesaleGrade, string> = {
+  lcd: 'QX',
+  oled: 'IC',
+  zin: 'Zin',
+  other: 'Khác',
+  bat_std: 'Chuẩn',
+  bat_dlc: 'DLC',
+};
+
+/**
+ * Parse a single grade's quick-edit input field (e.g. "215k", "215", "215k (JK)", "1.250k", "135k EU")
+ * into one or more WholesalePriceEntry objects explicitly tagged with `grade`.
+ */
+export function parseWholesaleGradeFieldInput(
+  rawInput: string,
+  grade: WholesaleGrade,
+  fallbackLabel?: string
+): WholesalePriceEntry[] {
+  const clean = sanitizeUniformText(rawInput).trim();
+  if (!clean) return [];
+
+  const isBatteryGrade = grade === 'bat_std' || grade === 'bat_dlc';
+  const defaultLabel = (fallbackLabel && fallbackLabel.trim()) || DEFAULT_GRADE_CANONICAL_LABEL[grade];
+
+  const segments = clean
+    .split(/\s*(?:[–—;\/|]|-(?!\d))\s*/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const results: WholesalePriceEntry[] = [];
+
+  for (const seg of segments) {
+    let amount: number | null = null;
+    let labelRaw = '';
+
+    const trInlineMatch = seg.match(/^(\d+)\s*tr\s*(\d{1,3})?\s*(.*)$/i);
+    if (trInlineMatch) {
+      const millions = parseInt(trInlineMatch[1], 10);
+      const fracRaw = trInlineMatch[2] || '';
+      const fracThousands = fracRaw ? parseInt(fracRaw.padEnd(3, '0'), 10) : 0;
+      amount = millions * 1000 + fracThousands;
+      labelRaw = trInlineMatch[3] || '';
+    } else {
+      const priceFirstMatch = seg.match(
+        /^(\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?)\s*(k|tr|m|đ|d|vnd)?\b\s*(.*)$/i
+      );
+      if (priceFirstMatch) {
+        amount = parseNumericAmountInThousands(
+          priceFirstMatch[1],
+          priceFirstMatch[2] || ''
+        );
+        labelRaw = priceFirstMatch[3] || '';
+      } else {
+        const labelFirstMatch = seg.match(
+          /^([^\d]+?)\s*(\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?)\s*(k|tr|m|đ|d|vnd)?$/i
+        );
+        if (labelFirstMatch) {
+          amount = parseNumericAmountInThousands(
+            labelFirstMatch[2],
+            labelFirstMatch[3] || ''
+          );
+          labelRaw = labelFirstMatch[1].replace(/[:\-]+$/g, '').trim();
+        }
+      }
+    }
+
+    if (!amount || amount <= 0) continue;
+
+    const cleanedNote = labelRaw.replace(/^[(\[\s]+|[)\]\s]+$/g, '').trim();
+    const finalLabel = cleanedNote
+      ? isBatteryGrade
+        ? beautifyBatteryLabel(cleanedNote, grade)
+        : beautifyGradeLabel(cleanedNote, grade)
+      : defaultLabel.slice(0, WHOLESALE_LIMITS.ENTRY_LABEL_MAX);
+
+    results.push({
+      amount: Math.min(amount, 100000000),
+      displayPrice: formatWholesaleAmount(amount).slice(
+        0,
+        WHOLESALE_LIMITS.ENTRY_PRICE_MAX
+      ),
+      label: finalLabel,
+      grade,
+    });
+  }
+
+  return results;
+}
+
+/**
+ * Format structured wholesale price entries into a clean, canonical raw-text price portion
+ * that round-trips cleanly through Smart Text Parser (e.g. "215k (QX) - 540k (IC)" or "135k (EU) - 185k (DLC)").
+ */
+export function formatWholesaleEntriesToPriceRaw(
+  entries: WholesalePriceEntry[],
+  partType: WholesalePartType
+): string {
+  const gradeOrder: WholesaleGrade[] =
+    partType === 'battery' ? BATTERY_GRADE_ORDER : SCREEN_GRADE_ORDER;
+
+  const sorted = [...entries].sort((a, b) => {
+    const gDiff = gradeOrder.indexOf(a.grade) - gradeOrder.indexOf(b.grade);
+    if (gDiff !== 0) return gDiff;
+    return a.amount - b.amount;
+  });
+
+  const parts = sorted.map((entry) => {
+    const cleanLabel = sanitizeUniformText(entry.label)
+      .replace(/[()]/g, '')
+      .trim();
+    const tag = cleanLabel || DEFAULT_GRADE_CANONICAL_LABEL[entry.grade];
+    return `${entry.displayPrice} (${tag})`;
+  });
+
+  return parts.join(' - ').slice(0, WHOLESALE_LIMITS.PRICE_RAW_MAX);
+}
+
+/**
+ * Find the line index inside a supplier's rawText / batteryRawText that corresponds to a wholesale item/model.
+ */
+function findMatchingRawLineIndex(
+  lines: string[],
+  targetDisplayModel: string,
+  targetPrimaryModel: string,
+  targetSharedModels: string[]
+): number {
+  const targetKeys = new Set<string>();
+  const addKey = (val: string) => {
+    const norm = normalizeText(val);
+    if (norm) targetKeys.add(norm);
+  };
+  addKey(targetDisplayModel);
+  addKey(targetPrimaryModel);
+  for (const m of targetSharedModels) addKey(m);
+
+  let currentGroup = '';
+  let fallbackSharedMatchIdx = -1;
+
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i].trim();
+    if (!rawLine) continue;
+
+    const cleaned = rawLine
+      .replace(/^[•◦▪▫●○►▶➤\-–—*+]\s*/, '')
+      .replace(/^o\s+/i, '')
+      .trim();
+    const colonIndex = cleaned.indexOf(':');
+    if (colonIndex === -1) continue;
+
+    const beforeColon = cleaned.slice(0, colonIndex).trim();
+    const afterColon = cleaned.slice(colonIndex + 1).trim();
+
+    if (beforeColon.length > 0 && afterColon.length === 0) {
+      currentGroup = beforeColon;
+      continue;
+    }
+    if (beforeColon.length === 0) continue;
+
+    const normalized = normalizeMultiBrandModel(beforeColon, currentGroup);
+    const lineDisplayNorm = normalizeText(normalized.displayModel);
+    const linePrimaryNorm = normalizeText(normalized.primaryModel);
+
+    // Exact match on displayModel or primaryModel wins immediately
+    if (
+      lineDisplayNorm === normalizeText(targetDisplayModel) ||
+      (targetPrimaryModel && linePrimaryNorm === normalizeText(targetPrimaryModel))
+    ) {
+      return i;
+    }
+
+    // Fallback: any shared model overlaps
+    if (fallbackSharedMatchIdx === -1) {
+      const overlaps = normalized.sharedModels.some((m) =>
+        targetKeys.has(normalizeText(m))
+      );
+      if (overlaps) {
+        fallbackSharedMatchIdx = i;
+      }
+    }
+  }
+
+  return fallbackSharedMatchIdx;
+}
+
+/**
+ * 2-way Raw Text synchronization when updating or adding a model quote for a supplier.
+ * Overwrites the matching line in-place, or inserts cleanly under the matching brand header / end of file.
+ */
+export function syncWholesaleRawTextOnUpsert(params: {
+  rawText: string;
+  targetItem: WholesaleItem | null;
+  displayModel: string;
+  primaryModel: string;
+  sharedModels: string[];
+  brand: WholesaleBrand;
+  priceRaw: string;
+}): string {
+  const cleanRaw = sanitizeUniformText(params.rawText);
+  const newLine = `${sanitizeUniformText(params.displayModel).trim()}: ${sanitizeUniformText(params.priceRaw).trim()}`;
+
+  if (!cleanRaw.trim()) {
+    return newLine.slice(0, WHOLESALE_LIMITS.RAW_TEXT_MAX);
+  }
+
+  const lines = cleanRaw.split('\n');
+  const matchIdx = findMatchingRawLineIndex(
+    lines,
+    params.targetItem?.displayModel ?? params.displayModel,
+    params.targetItem?.primaryModel ?? params.primaryModel,
+    params.targetItem?.sharedModels ?? params.sharedModels
+  );
+
+  if (matchIdx !== -1) {
+    lines[matchIdx] = newLine;
+    return lines.join('\n').slice(0, WHOLESALE_LIMITS.RAW_TEXT_MAX);
+  }
+
+  // Not found in rawText -> try to insert at the end of a matching brand group section
+  let matchingGroupLastLineIdx = -1;
+  let insideMatchingGroup = false;
+
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    if (!trimmed) continue;
+
+    const cleaned = trimmed
+      .replace(/^[•◦▪▫●○►▶➤\-–—*+]\s*/, '')
+      .replace(/^o\s+/i, '')
+      .trim();
+    const colonIdx = cleaned.indexOf(':');
+
+    if (colonIdx > 0 && cleaned.slice(colonIdx + 1).trim().length === 0) {
+      const headerName = cleaned.slice(0, colonIdx).trim();
+      const headerBrand = detectBrandFromContext(headerName);
+      if (headerBrand === params.brand) {
+        insideMatchingGroup = true;
+        matchingGroupLastLineIdx = i;
+      } else {
+        insideMatchingGroup = false;
+      }
+      continue;
+    }
+
+    if (insideMatchingGroup) {
+      matchingGroupLastLineIdx = i;
+    }
+  }
+
+  if (matchingGroupLastLineIdx !== -1) {
+    lines.splice(matchingGroupLastLineIdx + 1, 0, newLine);
+  } else {
+    // Trim trailing blank lines then append
+    while (lines.length > 0 && !lines[lines.length - 1].trim()) {
+      lines.pop();
+    }
+    lines.push(newLine);
+  }
+
+  return lines.join('\n').slice(0, WHOLESALE_LIMITS.RAW_TEXT_MAX);
+}
+
+/**
+ * 2-way Raw Text synchronization when deleting a model from a supplier.
+ */
+export function syncWholesaleRawTextOnDelete(
+  rawText: string,
+  targetItem: WholesaleItem
+): string {
+  const cleanRaw = sanitizeUniformText(rawText);
+  if (!cleanRaw.trim()) return '';
+
+  const lines = cleanRaw.split('\n');
+  const matchIdx = findMatchingRawLineIndex(
+    lines,
+    targetItem.displayModel,
+    targetItem.primaryModel,
+    targetItem.sharedModels
+  );
+
+  if (matchIdx === -1) {
+    return cleanRaw.slice(0, WHOLESALE_LIMITS.RAW_TEXT_MAX);
+  }
+
+  lines.splice(matchIdx, 1);
+  return lines
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+    .slice(0, WHOLESALE_LIMITS.RAW_TEXT_MAX);
 }

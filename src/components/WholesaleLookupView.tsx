@@ -12,6 +12,8 @@ import {
   Cpu,
   Database,
   Layers,
+  Pencil,
+  Plus,
   Search,
   Settings2,
   Smartphone,
@@ -23,11 +25,13 @@ import {
   WHOLESALE_BRANDS,
   WHOLESALE_GRADE_META,
   WholesaleBrand,
+  WholesaleGrade,
   WholesaleItem,
   WholesalePartType,
+  WholesalePriceEntry,
   WholesaleSupplier,
 } from '../types';
-import { sanitizeUniformText } from '../lib/parser';
+import { normalizeText, sanitizeUniformText } from '../lib/parser';
 import {
   buildWholesaleComparisonCards,
   formatRelativeFreshness,
@@ -36,7 +40,12 @@ import {
   WholesaleModelAccordionGroup,
   WholesaleSupplierQuoteRow,
 } from '../lib/wholesaleParser';
-import { seedDefaultWholesaleSuppliers } from '../lib/wholesaleService';
+import {
+  quickDeleteWholesaleItem,
+  quickUpsertWholesaleItem,
+  seedDefaultWholesaleSuppliers,
+} from '../lib/wholesaleService';
+import { WholesaleQuickEditModal } from './WholesaleQuickEditModal';
 
 const DEBOUNCE_MS = 150;
 const PAGE_SIZE = 40;
@@ -192,18 +201,25 @@ type PartFilterMode = 'all' | WholesalePartType;
 
 interface WholesalePartDetailBlockProps {
   card: WholesaleComparisonCardData;
+  isAdmin: boolean;
   copiedRowKey: string | null;
   onCopyQuote: (
     card: WholesaleComparisonCardData,
     quote: WholesaleSupplierQuoteRow,
     rowKey: string
   ) => void;
+  onQuickEditQuote: (
+    card: WholesaleComparisonCardData,
+    quote: WholesaleSupplierQuoteRow
+  ) => void;
 }
 
 const WholesalePartDetailBlock: React.FC<WholesalePartDetailBlockProps> = ({
   card,
+  isAdmin,
   copiedRowKey,
   onCopyQuote,
+  onQuickEditQuote,
 }) => {
   const isBattery = card.partType === 'battery';
   const distinctSuppliers = useMemo(() => {
@@ -320,9 +336,9 @@ const WholesalePartDetailBlock: React.FC<WholesalePartDetailBlockProps> = ({
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-2 shrink-0">
+                      <div className="flex items-center gap-1.5 shrink-0">
                         <span
-                          className={`text-base font-extrabold tabular-nums ${
+                          className={`text-base font-extrabold tabular-nums mr-0.5 ${
                             quote.isCheapest ? 'text-emerald-700' : 'text-slate-900'
                           }`}
                         >
@@ -332,6 +348,7 @@ const WholesalePartDetailBlock: React.FC<WholesalePartDetailBlockProps> = ({
                           type="button"
                           onClick={() => onCopyQuote(card, quote, rowKey)}
                           aria-label={`Copy giá ${quote.supplierName}`}
+                          title="Copy báo giá"
                           className={`min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg border transition-colors ${
                             isCopied
                               ? 'bg-emerald-600 border-emerald-600 text-white'
@@ -344,6 +361,17 @@ const WholesalePartDetailBlock: React.FC<WholesalePartDetailBlockProps> = ({
                             <Copy className="w-3.5 h-3.5" />
                           )}
                         </button>
+                        {isAdmin && (
+                          <button
+                            type="button"
+                            onClick={() => onQuickEditQuote(card, quote)}
+                            aria-label={`Sửa nhanh giá ${quote.supplierName}`}
+                            title={`Sửa nhanh giá ${quote.supplierName}`}
+                            className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 hover:text-blue-700 hover:border-blue-300 hover:bg-blue-50/50 transition-colors"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     </div>
                   );
@@ -357,10 +385,20 @@ const WholesalePartDetailBlock: React.FC<WholesalePartDetailBlockProps> = ({
   );
 };
 
+interface QuickEditModalTarget {
+  mode: 'edit' | 'add';
+  modelGroup: WholesaleModelAccordionGroup;
+  initialPartType: WholesalePartType;
+  initialSupplierId: string;
+  initialItemId?: string | null;
+  initialFocusGrade?: WholesaleGrade;
+}
+
 interface WholesaleLookupViewProps {
   suppliers: WholesaleSupplier[];
   items: WholesaleItem[];
   loading: boolean;
+  isAdmin: boolean;
   onOpenWholesaleAdmin: () => void;
   onNotify: (msg: string) => void;
 }
@@ -369,6 +407,7 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
   suppliers,
   items,
   loading,
+  isAdmin,
   onOpenWholesaleAdmin,
   onNotify,
 }) => {
@@ -379,6 +418,9 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
   const [visibleLimit, setVisibleLimit] = useState<number>(PAGE_SIZE);
   const [expandedKeys, setExpandedKeys] = useState<Set<string>>(() => new Set());
   const [copiedRowKey, setCopiedRowKey] = useState<string | null>(null);
+  const [quickEditTarget, setQuickEditTarget] = useState<QuickEditModalTarget | null>(
+    null
+  );
   const [seeding, setSeeding] = useState(false);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -621,6 +663,129 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
     } catch {
       onNotify('Không thể copy vào bộ nhớ tạm trên thiết bị này');
     }
+  };
+
+  const handleOpenQuickEditQuote = (
+    group: WholesaleModelAccordionGroup,
+    card: WholesaleComparisonCardData,
+    quote: WholesaleSupplierQuoteRow
+  ) => {
+    if (!isAdmin) return;
+    setQuickEditTarget({
+      mode: 'edit',
+      modelGroup: group,
+      initialPartType: card.partType,
+      initialSupplierId: quote.supplierId,
+      initialItemId: quote.itemId,
+      initialFocusGrade: quote.grade,
+    });
+  };
+
+  const handleOpenAddQuote = (group: WholesaleModelAccordionGroup) => {
+    if (!isAdmin || suppliers.length === 0) return;
+    const defaultPartType: WholesalePartType =
+      activePartType === 'battery'
+        ? 'battery'
+        : activePartType === 'screen'
+          ? 'screen'
+          : group.screenCard
+            ? 'screen'
+            : 'battery';
+
+    // Prefer pre-selecting a supplier that does NOT yet have a quote for this model & partType
+    const targetKeys = new Set<string>(
+      [group.primaryTitle, ...group.sharedModels].map((m) => normalizeText(m)).filter(Boolean)
+    );
+    const existingSupplierIds = new Set<string>();
+    for (const it of items) {
+      const itPart: WholesalePartType = it.partType === 'battery' ? 'battery' : 'screen';
+      if (itPart !== defaultPartType) continue;
+      if (
+        targetKeys.has(normalizeText(it.primaryModel)) ||
+        targetKeys.has(normalizeText(it.displayModel)) ||
+        it.sharedModels.some((m) => targetKeys.has(normalizeText(m)))
+      ) {
+        existingSupplierIds.add(it.supplierId);
+      }
+    }
+    const preferredSupplier =
+      suppliers.find((s) => !existingSupplierIds.has(s.id)) ?? suppliers[0];
+
+    setQuickEditTarget({
+      mode: 'add',
+      modelGroup: group,
+      initialPartType: defaultPartType,
+      initialSupplierId: preferredSupplier.id,
+      initialItemId: null,
+    });
+  };
+
+  const handleSaveQuickEdit = async (payload: {
+    supplier: WholesaleSupplier;
+    partType: WholesalePartType;
+    existingItem: WholesaleItem | null;
+    entries: WholesalePriceEntry[];
+  }) => {
+    if (!quickEditTarget) return;
+    const { modelGroup } = quickEditTarget;
+    const allSupplierPartItems = items.filter(
+      (it) =>
+        it.supplierId === payload.supplier.id &&
+        (it.partType === 'battery' ? 'battery' : 'screen') === payload.partType
+    );
+
+    const displayModel =
+      modelGroup.sharedModels.length > 1
+        ? modelGroup.sharedModels.join(' / ')
+        : modelGroup.primaryTitle;
+
+    await quickUpsertWholesaleItem({
+      supplier: payload.supplier,
+      partType: payload.partType,
+      existingItem: payload.existingItem,
+      allSupplierPartItems,
+      brand: modelGroup.brand,
+      brands: modelGroup.brands,
+      primaryModel: modelGroup.sharedModels[0] || modelGroup.primaryTitle,
+      displayModel,
+      sharedModels:
+        modelGroup.sharedModels.length > 0
+          ? modelGroup.sharedModels
+          : [modelGroup.primaryTitle],
+      groupName: modelGroup.brand,
+      entries: payload.entries,
+    });
+
+    // Keep the edited model expanded so Admin immediately sees the updated price & "Rẻ nhất" shift
+    setExpandedKeys((prev) => {
+      const next = new Set(prev);
+      next.add(modelGroup.key);
+      return next;
+    });
+    setQuickEditTarget(null);
+    onNotify('Đã cập nhật giá sỉ');
+  };
+
+  const handleDeleteQuickEdit = async (payload: {
+    supplier: WholesaleSupplier;
+    item: WholesaleItem;
+  }) => {
+    const partType: WholesalePartType =
+      payload.item.partType === 'battery' ? 'battery' : 'screen';
+    const allSupplierPartItems = items.filter(
+      (it) =>
+        it.supplierId === payload.supplier.id &&
+        (it.partType === 'battery' ? 'battery' : 'screen') === partType
+    );
+
+    await quickDeleteWholesaleItem({
+      supplier: payload.supplier,
+      item: payload.item,
+      allSupplierPartItems,
+    });
+
+    setQuickEditTarget(null);
+    onNotify('Đã xóa mã khỏi nhà cung cấp');
   };
 
   const handleSearchSubmit = (e: React.FormEvent) => {
@@ -1177,18 +1342,43 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
                             {group.screenCard && (
                               <WholesalePartDetailBlock
                                 card={group.screenCard}
+                                isAdmin={isAdmin}
                                 copiedRowKey={copiedRowKey}
                                 onCopyQuote={handleCopyQuote}
+                                onQuickEditQuote={(card, quote) =>
+                                  handleOpenQuickEditQuote(group, card, quote)
+                                }
                               />
                             )}
                             {group.batteryCard && (
                               <WholesalePartDetailBlock
                                 card={group.batteryCard}
+                                isAdmin={isAdmin}
                                 copiedRowKey={copiedRowKey}
                                 onCopyQuote={handleCopyQuote}
+                                onQuickEditQuote={(card, quote) =>
+                                  handleOpenQuickEditQuote(group, card, quote)
+                                }
                               />
                             )}
                           </div>
+
+                          {/* Admin Quick Action Footer: "+ Thêm báo giá từ NCC khác" */}
+                          {isAdmin && suppliers.length > 0 && (
+                            <div className="px-3.5 sm:px-4 py-2 bg-slate-50/80 border-t border-slate-200/70 flex items-center justify-between gap-2">
+                              <span className="text-[11px] text-slate-500 hidden sm:inline">
+                                Bấm icon bút để sửa nhanh từng NCC hoặc bổ sung đại lý mới
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleOpenAddQuote(group)}
+                                className="inline-flex items-center gap-1 min-h-[34px] px-2.5 rounded-lg text-xs font-bold text-emerald-700 hover:text-emerald-800 hover:bg-emerald-50 transition-colors whitespace-nowrap ml-auto"
+                              >
+                                <Plus className="w-3.5 h-3.5 shrink-0" />
+                                <span>Thêm báo giá từ NCC khác</span>
+                              </button>
+                            </div>
+                          )}
                         </div>
                       )}
                     </article>
@@ -1211,6 +1401,23 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
             </>
           )}
         </div>
+      )}
+
+      {/* Admin-Only Wholesale Inline Quick Edit / Add Quote Modal */}
+      {isAdmin && quickEditTarget && (
+        <WholesaleQuickEditModal
+          mode={quickEditTarget.mode}
+          modelGroup={quickEditTarget.modelGroup}
+          initialPartType={quickEditTarget.initialPartType}
+          initialSupplierId={quickEditTarget.initialSupplierId}
+          initialItemId={quickEditTarget.initialItemId}
+          initialFocusGrade={quickEditTarget.initialFocusGrade}
+          suppliers={suppliers}
+          allItems={items}
+          onSave={handleSaveQuickEdit}
+          onDelete={handleDeleteQuickEdit}
+          onClose={() => setQuickEditTarget(null)}
+        />
       )}
     </div>
   );

@@ -22,7 +22,12 @@ import {
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import { createSafeSlugId, sanitizeUniformText } from './parser';
 import { DEFAULT_SUPPLIER_SEEDS } from './wholesaleDefaultData';
-import { parseWholesaleRawTable } from './wholesaleParser';
+import {
+  formatWholesaleEntriesToPriceRaw,
+  parseWholesaleRawTable,
+  syncWholesaleRawTextOnDelete,
+  syncWholesaleRawTextOnUpsert,
+} from './wholesaleParser';
 
 const CREATE_BATCH_SIZE = 8;
 
@@ -431,5 +436,228 @@ export async function seedDefaultWholesaleSuppliers(): Promise<void> {
         );
       }
     }
+  }
+}
+
+/**
+ * Wholesale Inline Quick Edit / Add Quote (Admin-Only):
+ * Atomically updates an existing wholesaleItems/{itemId} (or creates a new one when adding a supplier quote),
+ * synchronizes the exact canonical line back into wholesaleSuppliers/{supplierId}.rawText or .batteryRawText,
+ * and updates screenUpdatedAt / batteryUpdatedAt + updatedAt to serverTimestamp().
+ */
+export async function quickUpsertWholesaleItem(params: {
+  supplier: WholesaleSupplier;
+  partType: WholesalePartType;
+  existingItem: WholesaleItem | null;
+  allSupplierPartItems: WholesaleItem[];
+  brand: WholesaleBrand;
+  brands: WholesaleBrand[];
+  primaryModel: string;
+  displayModel: string;
+  sharedModels: string[];
+  groupName: string;
+  entries: WholesalePriceEntry[];
+}): Promise<void> {
+  const uid = requireAdminUid();
+  const {
+    supplier,
+    partType,
+    existingItem,
+    allSupplierPartItems,
+    brand,
+    brands,
+    primaryModel,
+    displayModel,
+    sharedModels,
+    groupName,
+  } = params;
+
+  const cleanEntries = params.entries
+    .filter((e) => e.amount > 0 && e.displayPrice.trim().length > 0 && e.label.trim().length > 0)
+    .slice(0, WHOLESALE_LIMITS.ENTRIES_MAX)
+    .map((e) => ({
+      amount: Math.min(Math.max(1, e.amount), 100000000),
+      displayPrice: sanitizeUniformText(e.displayPrice)
+        .trim()
+        .slice(0, WHOLESALE_LIMITS.ENTRY_PRICE_MAX),
+      label: sanitizeUniformText(e.label)
+        .trim()
+        .slice(0, WHOLESALE_LIMITS.ENTRY_LABEL_MAX),
+      grade: e.grade,
+    }));
+
+  if (cleanEntries.length === 0) {
+    throw new Error('Vui lòng nhập ít nhất 1 mức giá hợp lệ.');
+  }
+
+  const cleanDisplayModel = sanitizeUniformText(displayModel)
+    .trim()
+    .slice(0, WHOLESALE_LIMITS.DISPLAY_MODEL_MAX);
+  const cleanPrimaryModel = sanitizeUniformText(primaryModel || cleanDisplayModel)
+    .trim()
+    .slice(0, WHOLESALE_LIMITS.PRIMARY_MODEL_MAX);
+  const cleanSharedModels = (
+    sharedModels.length > 0 ? sharedModels : [cleanPrimaryModel]
+  )
+    .map((m) => sanitizeUniformText(m).trim().slice(0, 100))
+    .filter(Boolean)
+    .slice(0, WHOLESALE_LIMITS.SHARED_MODELS_MAX);
+  const cleanBrands = (brands.length > 0 ? brands : [brand]).slice(
+    0,
+    WHOLESALE_LIMITS.BRANDS_MAX
+  );
+  const cleanGroupName = sanitizeUniformText(groupName).trim().slice(0, 120);
+  const priceRaw = formatWholesaleEntriesToPriceRaw(cleanEntries, partType);
+
+  const currentRawText =
+    partType === 'battery' ? supplier.batteryRawText : supplier.rawText;
+  const nextRawText = syncWholesaleRawTextOnUpsert({
+    rawText: currentRawText,
+    targetItem: existingItem,
+    displayModel: existingItem ? existingItem.displayModel : cleanDisplayModel,
+    primaryModel: existingItem ? existingItem.primaryModel : cleanPrimaryModel,
+    sharedModels: existingItem ? existingItem.sharedModels : cleanSharedModels,
+    brand: existingItem ? existingItem.brand : brand,
+    priceRaw,
+  });
+
+  const batch = writeBatch(db);
+  const supplierRef = doc(db, 'wholesaleSuppliers', supplier.id);
+
+  if (existingItem) {
+    const itemRef = doc(db, 'wholesaleItems', existingItem.id);
+    batch.update(itemRef, {
+      priceRaw,
+      entries: cleanEntries,
+      updatedAt: serverTimestamp(),
+      updatedBy: uid,
+    });
+
+    if (partType === 'battery') {
+      batch.update(supplierRef, {
+        batteryRawText: nextRawText,
+        batteryUpdatedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+        updatedBy: uid,
+      });
+    } else {
+      batch.update(supplierRef, {
+        rawText: nextRawText,
+        screenUpdatedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+        updatedBy: uid,
+      });
+    }
+
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `wholesaleItems/${existingItem.id}`);
+    }
+    return;
+  }
+
+  // Create a new wholesaleItem for this supplier
+  const prefix = partType === 'battery' ? 'bat' : 'scr';
+  const randSuffix = Math.random().toString(36).slice(2, 6);
+  const safeSupPrefix = supplier.id.slice(0, 72);
+  const newItemId = `${safeSupPrefix}_${prefix}_qe_${Date.now().toString(36)}_${randSuffix}`;
+  const nextSortOrder = Math.min(allSupplierPartItems.length, 5000);
+  const nextItemCount = Math.min(
+    allSupplierPartItems.length + 1,
+    WHOLESALE_LIMITS.ITEM_COUNT_MAX
+  );
+
+  batch.set(doc(db, 'wholesaleItems', newItemId), {
+    supplierId: supplier.id,
+    partType,
+    brand,
+    brands: cleanBrands,
+    primaryModel: cleanPrimaryModel,
+    displayModel: cleanDisplayModel,
+    sharedModels: cleanSharedModels,
+    groupName: cleanGroupName,
+    priceRaw,
+    entries: cleanEntries,
+    sortOrder: nextSortOrder,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+    updatedBy: uid,
+  });
+
+  if (partType === 'battery') {
+    batch.update(supplierRef, {
+      batteryRawText: nextRawText,
+      batteryItemCount: nextItemCount,
+      batteryUpdatedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+      updatedBy: uid,
+    });
+  } else {
+    batch.update(supplierRef, {
+      rawText: nextRawText,
+      itemCount: nextItemCount,
+      screenUpdatedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+      updatedBy: uid,
+    });
+  }
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `wholesaleItems/${newItemId}`);
+  }
+}
+
+/**
+ * Wholesale Inline Quick Delete (Admin-Only):
+ * Atomically deletes wholesaleItems/{itemId}, removes the corresponding line from
+ * wholesaleSuppliers/{supplierId}.rawText or .batteryRawText, updates itemCount & timestamps.
+ */
+export async function quickDeleteWholesaleItem(params: {
+  supplier: WholesaleSupplier;
+  item: WholesaleItem;
+  allSupplierPartItems: WholesaleItem[];
+}): Promise<void> {
+  const uid = requireAdminUid();
+  const { supplier, item, allSupplierPartItems } = params;
+  const partType: WholesalePartType =
+    item.partType === 'battery' ? 'battery' : 'screen';
+
+  const currentRawText =
+    partType === 'battery' ? supplier.batteryRawText : supplier.rawText;
+  const nextRawText = syncWholesaleRawTextOnDelete(currentRawText, item);
+  const nextCount = Math.max(
+    0,
+    allSupplierPartItems.filter((it) => it.id !== item.id).length
+  );
+
+  const batch = writeBatch(db);
+  batch.delete(doc(db, 'wholesaleItems', item.id));
+
+  const supplierRef = doc(db, 'wholesaleSuppliers', supplier.id);
+  if (partType === 'battery') {
+    batch.update(supplierRef, {
+      batteryRawText: nextRawText,
+      batteryItemCount: nextCount,
+      batteryUpdatedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+      updatedBy: uid,
+    });
+  } else {
+    batch.update(supplierRef, {
+      rawText: nextRawText,
+      itemCount: nextCount,
+      screenUpdatedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+      updatedBy: uid,
+    });
+  }
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `wholesaleItems/${item.id}`);
   }
 }
