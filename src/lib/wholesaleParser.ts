@@ -1769,10 +1769,10 @@ export interface WholesaleCustomerPriceResult {
  * 1. Normalize V to full VND (if < 10,000, multiply by 1,000).
  * 2. Compute base price across 4 tiers:
  *    - V < 500,000:           V + 300,000
- *    - 500,000 <= V <= 1.5M:  (V * 1.35) + 150,000
- *    - 1.5M < V <= 3.5M:      (V * 1.25) + 250,000
+ *    - 500,000 <= V <= 1.5M:  (V * 1.35) + 200,000
+ *    - 1.5M < V <= 3.5M:      (V * 1.25) + 350,000
  *    - V > 3.5M:              (V * 1.15) + 450,000
- * 3. Ceil up to nearest 10,000 VND (e.g. 520k, 900k, 1.640k).
+ * 3. Ceil up to nearest 10,000 VND (e.g. 520k, 950k, 2.850k).
  */
 export function calculateCustomerPriceFromWholesale(
   rawAmount: number
@@ -1792,9 +1792,9 @@ export function calculateCustomerPriceFromWholesale(
   if (costVnd < 500_000) {
     baseVnd = costVnd + 300_000;
   } else if (costVnd <= 1_500_000) {
-    baseVnd = (costVnd * 135) / 100 + 150_000;
+    baseVnd = (costVnd * 135) / 100 + 200_000;
   } else if (costVnd <= 3_500_000) {
-    baseVnd = (costVnd * 125) / 100 + 250_000;
+    baseVnd = (costVnd * 125) / 100 + 350_000;
   } else {
     baseVnd = (costVnd * 115) / 100 + 450_000;
   }
