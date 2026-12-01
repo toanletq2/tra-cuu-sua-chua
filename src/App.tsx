@@ -15,7 +15,10 @@ import {
 } from 'lucide-react';
 import { AdminDashboard } from './components/AdminDashboard';
 import { AdminLogin } from './components/AdminLogin';
-import { CategoryPriceBlock } from './components/CategoryPriceBlock';
+import {
+  CategoryPriceBlock,
+  CompactSearchResultCard,
+} from './components/CategoryPriceBlock';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { QuickEditModal } from './components/QuickEditModal';
 import { WholesaleLookupView } from './components/WholesaleLookupView';
@@ -41,6 +44,7 @@ import {
   subscribeStoreSettings,
 } from './lib/firestoreService';
 import {
+  cleanRetailModelDisplay,
   formatCombinedZaloQuote,
   sanitizeUniformText,
   searchPriceItems,
@@ -491,9 +495,26 @@ function PriceLookupApp() {
   };
 
   // Condition 2: Record exact canonical model name when user taps Copy or a model row
+  // Detect if all search matches belong to 1 single canonical model (e.g. "iPhone 12 Pro Max")
+  const unifiedSearchModelTitle = useMemo(() => {
+    if (!isSearching || searchResults.length === 0) return null;
+    const uniqueBaseModels = new Map<string, string>();
+    for (const entry of searchResults) {
+      const cleaned = cleanRetailModelDisplay(entry.item.modelName);
+      const normKey = cleaned.baseModel.toLowerCase().replace(/\s+/g, ' ').trim();
+      if (normKey && !uniqueBaseModels.has(normKey)) {
+        uniqueBaseModels.set(normKey, cleaned.baseModel);
+      }
+      if (uniqueBaseModels.size > 1) return null;
+    }
+    return uniqueBaseModels.size === 1
+      ? Array.from(uniqueBaseModels.values())[0]
+      : null;
+  }, [isSearching, searchResults]);
+
   const handleItemInteracted = useCallback(
     (item: PriceItem) => {
-      const canonicalName = sanitizeUniformText(item.modelName).trim();
+      const canonicalName = cleanRetailModelDisplay(item.modelName).baseModel;
       if (!canonicalName) return;
       recordSearchHistory(canonicalName, searchQuery.trim());
     },
@@ -524,6 +545,7 @@ function PriceLookupApp() {
   const handleCopyAllMatches = async () => {
     if (searchResults.length === 0) return;
     const label =
+      unifiedSearchModelTitle ||
       debouncedQuery.trim() ||
       (activeCategoryId ? categoriesMap.get(activeCategoryId)?.name : '') ||
       'Sửa chữa';
@@ -536,7 +558,7 @@ function PriceLookupApp() {
     try {
       await navigator.clipboard.writeText(text);
       setCopiedCombined(true);
-      showToast(`Đã copy tổng hợp ${Math.min(searchResults.length, 12)} dòng báo giá`);
+      showToast(`Đã copy tổng hợp ${Math.min(searchResults.length, 15)} dòng báo giá`);
       window.setTimeout(() => setCopiedCombined(false), 1800);
     } catch {
       showToast('Không thể truy cập bộ nhớ tạm trên thiết bị này');
@@ -642,7 +664,7 @@ function PriceLookupApp() {
 
   // --- PUBLIC PRICE LOOKUP ROUTE (SEARCH-FIRST) ---
   return (
-    <div className="min-h-screen bg-[#F4F6F8] flex flex-col">
+    <div className="min-h-screen bg-[#F1F5F9] flex flex-col">
       {/* Compact Sticky Header + Live Search */}
       <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200/90">
         <div className="max-w-7xl mx-auto px-4 sm:px-6">
@@ -959,38 +981,49 @@ function PriceLookupApp() {
               })}
             </nav>
 
-            {/* Results Summary & Quick Combined Quote Copy */}
-            <div className="flex flex-wrap items-center justify-between gap-2 py-2 mb-2">
-              <div className="text-xs sm:text-sm text-slate-600 flex items-center flex-wrap gap-x-2 gap-y-1">
-                <span>
-                  Tìm thấy{' '}
-                  <strong className="text-slate-900 tabular-nums">
-                    {searchResults.length}
-                  </strong>{' '}
-                  mục giá
-                  {isSearching && visibleResults.length < searchResults.length && (
-                    <span className="text-slate-500">
-                      {' '}
-                      (đang hiện {visibleResults.length})
-                    </span>
+            {/* Results Summary / Unified Single-Model Header & Quick Combined Quote Copy */}
+            <div className="flex flex-wrap items-center justify-between gap-2 py-2 mb-1.5">
+              {isSearching && unifiedSearchModelTitle ? (
+                <div className="flex items-baseline flex-wrap gap-x-2 gap-y-0.5 min-w-0">
+                  <h1 className="text-lg sm:text-xl font-extrabold text-[#0F172A] tracking-tight leading-snug">
+                    {unifiedSearchModelTitle}
+                  </h1>
+                  <span className="text-xs font-medium text-slate-500 tabular-nums whitespace-nowrap">
+                    {groupedCategoryBlocks.length} danh mục
+                  </span>
+                </div>
+              ) : (
+                <div className="text-xs sm:text-sm text-slate-600 flex items-center flex-wrap gap-x-2 gap-y-1">
+                  <span>
+                    Tìm thấy{' '}
+                    <strong className="text-slate-900 tabular-nums">
+                      {searchResults.length}
+                    </strong>{' '}
+                    mục giá
+                    {isSearching && visibleResults.length < searchResults.length && (
+                      <span className="text-slate-500">
+                        {' '}
+                        (đang hiện {visibleResults.length})
+                      </span>
+                    )}
+                  </span>
+                  {isSearching && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>
+                        Từ khóa:{' '}
+                        <strong className="text-blue-700">"{debouncedQuery.trim()}"</strong>
+                      </span>
+                    </>
                   )}
-                </span>
-                {isSearching && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span>
-                      Từ khóa:{' '}
-                      <strong className="text-blue-700">"{debouncedQuery.trim()}"</strong>
-                    </span>
-                  </>
-                )}
-              </div>
+                </div>
+              )}
 
               {isSearching && searchResults.length >= 2 && (
                 <button
                   type="button"
                   onClick={handleCopyAllMatches}
-                  className={`inline-flex items-center gap-1.5 min-h-[38px] px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  className={`inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                     copiedCombined
                       ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                       : 'bg-white border border-blue-200 text-blue-700 hover:bg-blue-50'
@@ -1046,26 +1079,46 @@ function PriceLookupApp() {
               </div>
             ) : (
               <>
-                {/* Grouped Category Blocks Grid (16px gap-4 between cards) */}
-                <div
-                  className={`grid grid-cols-1 gap-4 items-start ${
-                    groupedCategoryBlocks.length > 1 ? 'lg:grid-cols-2' : ''
-                  }`}
-                >
-                  {groupedCategoryBlocks.map(({ category, items }) => (
-                    <CategoryPriceBlock
-                      key={category.id}
-                      category={category}
-                      items={items}
-                      shopName={activeSettings.shopName}
-                      zaloFooter={activeSettings.zaloFooter}
-                      isAdmin={isLoggedInAdmin}
-                      onQuickEdit={handleOpenQuickEdit}
-                      onItemInteracted={handleItemInteracted}
-                      onCopied={showToast}
-                    />
-                  ))}
-                </div>
+                {isSearching ? (
+                  /* Compact Horizontal Cards for Search Results (space-y-2 on #F1F5F9) */
+                  <div className="space-y-2">
+                    {groupedCategoryBlocks.map(({ category, items }) => (
+                      <CompactSearchResultCard
+                        key={category.id}
+                        category={category}
+                        items={items}
+                        shopName={activeSettings.shopName}
+                        zaloFooter={activeSettings.zaloFooter}
+                        isAdmin={isLoggedInAdmin}
+                        hideModelName={Boolean(unifiedSearchModelTitle)}
+                        onQuickEdit={handleOpenQuickEdit}
+                        onItemInteracted={handleItemInteracted}
+                        onCopied={showToast}
+                      />
+                    ))}
+                  </div>
+                ) : (
+                  /* Grouped Category Blocks Grid (when browsing a category directly) */
+                  <div
+                    className={`grid grid-cols-1 gap-4 items-start ${
+                      groupedCategoryBlocks.length > 1 ? 'lg:grid-cols-2' : ''
+                    }`}
+                  >
+                    {groupedCategoryBlocks.map(({ category, items }) => (
+                      <CategoryPriceBlock
+                        key={category.id}
+                        category={category}
+                        items={items}
+                        shopName={activeSettings.shopName}
+                        zaloFooter={activeSettings.zaloFooter}
+                        isAdmin={isLoggedInAdmin}
+                        onQuickEdit={handleOpenQuickEdit}
+                        onItemInteracted={handleItemInteracted}
+                        onCopied={showToast}
+                      />
+                    ))}
+                  </div>
+                )}
 
                 {/* Load More Button when Search Results > 30 */}
                 {remainingResultsCount > 0 && (

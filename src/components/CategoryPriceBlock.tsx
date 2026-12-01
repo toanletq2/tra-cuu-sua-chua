@@ -1,8 +1,17 @@
 import React, { useState } from 'react';
 import { Check, Copy, Pencil } from 'lucide-react';
 import { Category, PriceItem } from '../types';
-import { getCategoryIcon, getCategoryTheme } from '../lib/colors';
-import { formatZaloQuote, sanitizeUniformText } from '../lib/parser';
+import {
+  getCategoryIcon,
+  getCategoryTheme,
+  getCompactCategoryBorderClass,
+} from '../lib/colors';
+import {
+  cleanRetailModelDisplay,
+  formatZaloQuote,
+  normalizeRetailPriceTokens,
+  sanitizeUniformText,
+} from '../lib/parser';
 
 interface CategoryPriceBlockProps {
   category: Category;
@@ -13,6 +22,10 @@ interface CategoryPriceBlockProps {
   onQuickEdit?: (item: PriceItem, category: Category) => void;
   onItemInteracted?: (item: PriceItem) => void;
   onCopied: (message: string) => void;
+}
+
+export interface CompactSearchResultCardProps extends CategoryPriceBlockProps {
+  hideModelName?: boolean;
 }
 
 async function copyTextToClipboard(text: string): Promise<boolean> {
@@ -40,25 +53,33 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
   }
 }
 
-export const CategoryPriceBlock: React.FC<CategoryPriceBlockProps> = ({
+/**
+ * Compact Horizontal Card for Retail (IPHONE) Search Results:
+ * - Pure white card, rounded-lg, 4px category-colored left border, no big header/icon/count clutter
+ * - Row 1: Bold Category Name (+ parenthetical note & optional model name) | Frameless Pencil & Copy icons
+ * - Row 2: Normalized XXXk price tags in a horizontal wrap row
+ */
+export const CompactSearchResultCard: React.FC<CompactSearchResultCardProps> = ({
   category,
   items,
   shopName,
   zaloFooter,
   isAdmin = false,
+  hideModelName = false,
   onQuickEdit,
   onItemInteracted,
   onCopied,
 }) => {
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const theme = getCategoryTheme(category.color);
-  const Icon = getCategoryIcon(category.name);
+  const borderLeftClass = getCompactCategoryBorderClass(category.name, category.color);
+  const cleanCategoryName = sanitizeUniformText(category.name);
 
   const handleCopy = async (item: PriceItem, singlePrice?: string) => {
     onItemInteracted?.(item);
+    const cleanedModel = cleanRetailModelDisplay(item.modelName);
     const quoteText = formatZaloQuote(
       item,
-      category.name,
+      cleanCategoryName,
       shopName,
       zaloFooter,
       singlePrice
@@ -73,8 +94,8 @@ export const CategoryPriceBlock: React.FC<CategoryPriceBlockProps> = ({
     setCopiedId(key);
     onCopied(
       singlePrice
-        ? `Đã copy: ${category.name} · ${item.modelName} (${singlePrice})`
-        : `Đã copy: ${category.name} · ${item.modelName}`
+        ? `Đã copy: ${cleanCategoryName} · ${cleanedModel.fullClean} (${singlePrice})`
+        : `Đã copy: ${cleanCategoryName} · ${cleanedModel.fullClean}`
     );
     window.setTimeout(() => {
       setCopiedId((prev) => (prev === key ? null : prev));
@@ -83,10 +104,152 @@ export const CategoryPriceBlock: React.FC<CategoryPriceBlockProps> = ({
 
   return (
     <section
-      aria-label={`Bảng giá ${category.name}`}
-      className={`bg-white rounded-[12px] border border-slate-200/85 border-l-4 ${theme.borderLeft} overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.04)]`}
+      aria-label={`Giá ${cleanCategoryName}`}
+      className={`bg-white rounded-lg border border-slate-200/80 border-l-4 ${borderLeftClass} overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]`}
     >
-      {/* Prominent Category Header */}
+      <div className="divide-y divide-gray-100">
+        {items.map((item) => {
+          const cleaned = cleanRetailModelDisplay(item.modelName);
+          const normalizedPrices = normalizeRetailPriceTokens(item.prices, item.priceRaw);
+          const isRowCopied = copiedId === item.id;
+
+          return (
+            <div key={item.id} className="px-3 py-2.5">
+              {/* Row 1: Category Name (+ note / optional model) | Frameless Pencil + Copy Icons */}
+              <div className="flex justify-between items-center gap-2">
+                <div className="flex items-baseline flex-wrap gap-x-1.5 gap-y-0.5 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => onItemInteracted?.(item)}
+                    className="text-left text-[15px] font-bold text-[#0F172A] leading-snug hover:text-blue-700 transition-colors"
+                  >
+                    {cleanCategoryName}
+                  </button>
+                  {!hideModelName && cleaned.baseModel && (
+                    <span className="text-xs font-semibold text-slate-600 leading-snug">
+                      · {cleaned.baseModel}
+                    </span>
+                  )}
+                  {cleaned.note && (
+                    <span className="text-xs text-gray-500 leading-snug">
+                      {cleaned.note}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1 shrink-0">
+                  {isAdmin && onQuickEdit && (
+                    <button
+                      type="button"
+                      onClick={() => onQuickEdit(item, category)}
+                      title={`Sửa nhanh ${cleanCategoryName} - ${cleaned.fullClean}`}
+                      aria-label={`Sửa nhanh giá ${cleanCategoryName} ${cleaned.fullClean}`}
+                      className="p-1 text-gray-400 hover:text-blue-600 transition-colors rounded active:scale-[0.94]"
+                    >
+                      <Pencil className="w-4 h-4" />
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => handleCopy(item)}
+                    title={`Copy báo giá ${cleanCategoryName} - ${cleaned.fullClean}`}
+                    aria-label={`Copy báo giá ${cleanCategoryName} ${cleaned.fullClean}`}
+                    className={`p-1 transition-colors rounded active:scale-[0.94] ${
+                      isRowCopied
+                        ? 'text-emerald-600'
+                        : 'text-gray-400 hover:text-blue-600'
+                    }`}
+                  >
+                    {isRowCopied ? (
+                      <Check className="w-4 h-4" />
+                    ) : (
+                      <Copy className="w-4 h-4" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              {/* Row 2: Horizontal Normalized XXXk Price Tags */}
+              <div className="mt-1.5 flex flex-wrap gap-1.5">
+                {normalizedPrices.map((cleanPrice, pIdx) => {
+                  const tierKey = `${item.id}::${cleanPrice}`;
+                  const isTierCopied = copiedId === tierKey;
+                  return (
+                    <button
+                      key={`${cleanPrice}-${pIdx}`}
+                      type="button"
+                      onClick={() => handleCopy(item, cleanPrice)}
+                      title={`Bấm để copy mức giá ${cleanPrice}`}
+                      className={`inline-flex items-center px-2.5 py-0.5 rounded-md border text-[13px] sm:text-sm font-bold tabular-nums transition-colors active:scale-[0.97] whitespace-nowrap ${
+                        isTierCopied
+                          ? 'bg-emerald-50 border-emerald-300 text-emerald-700'
+                          : 'bg-[#F8FAFC] border-[#CBD5E1] text-[#0F172A] hover:border-blue-400 hover:bg-blue-50/50 hover:text-blue-700'
+                      }`}
+                    >
+                      {cleanPrice}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+};
+
+export const CategoryPriceBlock: React.FC<CategoryPriceBlockProps> = ({
+  category,
+  items,
+  shopName,
+  zaloFooter,
+  isAdmin = false,
+  onQuickEdit,
+  onItemInteracted,
+  onCopied,
+}) => {
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const theme = getCategoryTheme(category.color);
+  const borderLeftClass = getCompactCategoryBorderClass(category.name, category.color);
+  const Icon = getCategoryIcon(category.name);
+  const cleanCategoryName = sanitizeUniformText(category.name);
+
+  const handleCopy = async (item: PriceItem, singlePrice?: string) => {
+    onItemInteracted?.(item);
+    const cleanedModel = cleanRetailModelDisplay(item.modelName);
+    const quoteText = formatZaloQuote(
+      item,
+      cleanCategoryName,
+      shopName,
+      zaloFooter,
+      singlePrice
+    );
+    const ok = await copyTextToClipboard(quoteText);
+    if (!ok) {
+      onCopied('Không thể sao chép trên trình duyệt này');
+      return;
+    }
+
+    const key = singlePrice ? `${item.id}::${singlePrice}` : item.id;
+    setCopiedId(key);
+    onCopied(
+      singlePrice
+        ? `Đã copy: ${cleanCategoryName} · ${cleanedModel.fullClean} (${singlePrice})`
+        : `Đã copy: ${cleanCategoryName} · ${cleanedModel.fullClean}`
+    );
+    window.setTimeout(() => {
+      setCopiedId((prev) => (prev === key ? null : prev));
+    }, 1700);
+  };
+
+  return (
+    <section
+      aria-label={`Bảng giá ${cleanCategoryName}`}
+      className={`bg-white rounded-[12px] border border-slate-200/85 border-l-4 ${borderLeftClass} overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.04)]`}
+    >
+      {/* Prominent Category Header (used when browsing an entire category) */}
       <div
         className={`px-4 py-3 ${theme.headerBg} border-b ${theme.headerBorder} flex items-center justify-between gap-3`}
       >
@@ -100,7 +263,7 @@ export const CategoryPriceBlock: React.FC<CategoryPriceBlockProps> = ({
           <h2
             className={`text-base sm:text-[17px] font-extrabold tracking-tight truncate ${theme.headerText}`}
           >
-            {sanitizeUniformText(category.name)}
+            {cleanCategoryName}
           </h2>
         </div>
 
@@ -116,12 +279,14 @@ export const CategoryPriceBlock: React.FC<CategoryPriceBlockProps> = ({
         {items.map((item, idx) => {
           const prevGroup = idx > 0 ? items[idx - 1].groupName : '';
           const showGroupLabel = Boolean(item.groupName) && item.groupName !== prevGroup;
+          const cleaned = cleanRetailModelDisplay(item.modelName);
+          const normalizedPrices = normalizeRetailPriceTokens(item.prices, item.priceRaw);
           const isRowCopied = copiedId === item.id;
 
           return (
             <div
               key={item.id}
-              className="px-4 py-3 flex items-center justify-between gap-3 hover:bg-slate-50/75 transition-colors duration-150"
+              className="px-4 py-2.5 flex items-center justify-between gap-3 hover:bg-slate-50/75 transition-colors duration-150"
             >
               <div className="min-w-0 flex-1">
                 {showGroupLabel && (
@@ -130,18 +295,22 @@ export const CategoryPriceBlock: React.FC<CategoryPriceBlockProps> = ({
                   </div>
                 )}
 
-                <button
-                  type="button"
-                  onClick={() => onItemInteracted?.(item)}
-                  className="text-left text-[15px] sm:text-base font-bold text-slate-900 leading-snug hover:text-blue-700 transition-colors"
-                >
-                  {sanitizeUniformText(item.modelName)}
-                </button>
+                <div className="flex items-baseline flex-wrap gap-x-1.5 gap-y-0.5">
+                  <button
+                    type="button"
+                    onClick={() => onItemInteracted?.(item)}
+                    className="text-left text-[15px] sm:text-base font-bold text-[#0F172A] leading-snug hover:text-blue-700 transition-colors"
+                  >
+                    {cleaned.baseModel}
+                  </button>
+                  {cleaned.note && (
+                    <span className="text-xs text-gray-500">{cleaned.note}</span>
+                  )}
+                </div>
 
-                {/* Price Tiers as crisp distinct pills/tags */}
-                <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                  {item.prices.map((price, pIdx) => {
-                    const cleanPrice = sanitizeUniformText(price);
+                {/* Normalized XXXk Price Tags */}
+                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                  {normalizedPrices.map((cleanPrice, pIdx) => {
                     const tierKey = `${item.id}::${cleanPrice}`;
                     const isTierCopied = copiedId === tierKey;
                     return (
@@ -150,10 +319,10 @@ export const CategoryPriceBlock: React.FC<CategoryPriceBlockProps> = ({
                         type="button"
                         onClick={() => handleCopy(item, cleanPrice)}
                         title={`Bấm để copy mức giá ${cleanPrice}`}
-                        className={`inline-flex items-center min-h-[28px] px-2.5 py-0.5 rounded-full border text-[13px] sm:text-sm font-bold tabular-nums transition-colors duration-150 active:scale-[0.97] whitespace-nowrap ${
+                        className={`inline-flex items-center px-2.5 py-0.5 rounded-md border text-[13px] sm:text-sm font-bold tabular-nums transition-colors duration-150 active:scale-[0.97] whitespace-nowrap ${
                           isTierCopied
                             ? 'bg-emerald-50 border-emerald-300 text-emerald-700'
-                            : `${theme.priceTagBg} ${theme.priceTagBorder} ${theme.priceTagText} ${theme.priceTagHover}`
+                            : 'bg-[#F8FAFC] border-[#CBD5E1] text-[#0F172A] hover:border-blue-400 hover:bg-blue-50/50 hover:text-blue-700'
                         }`}
                       >
                         {cleanPrice}
@@ -163,15 +332,15 @@ export const CategoryPriceBlock: React.FC<CategoryPriceBlockProps> = ({
                 </div>
               </div>
 
-              {/* Compact action icon(s) on right corner */}
-              <div className="flex items-center gap-1.5 shrink-0">
+              {/* Compact action icons on right corner */}
+              <div className="flex items-center gap-1 shrink-0">
                 {isAdmin && onQuickEdit && (
                   <button
                     type="button"
                     onClick={() => onQuickEdit(item, category)}
-                    title={`Sửa nhanh ${item.modelName}`}
-                    aria-label={`Sửa nhanh giá ${category.name} ${item.modelName}`}
-                    className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border border-amber-200/90 bg-amber-50/70 text-amber-700 hover:bg-amber-100 hover:border-amber-300 transition-colors duration-150 shrink-0 active:scale-[0.95]"
+                    title={`Sửa nhanh ${cleaned.fullClean}`}
+                    aria-label={`Sửa nhanh giá ${cleanCategoryName} ${cleaned.fullClean}`}
+                    className="p-1.5 text-gray-400 hover:text-blue-600 transition-colors rounded-md active:scale-[0.95]"
                   >
                     <Pencil className="w-4 h-4" />
                   </button>
@@ -180,12 +349,12 @@ export const CategoryPriceBlock: React.FC<CategoryPriceBlockProps> = ({
                 <button
                   type="button"
                   onClick={() => handleCopy(item)}
-                  title={`Copy báo giá ${category.name} - ${item.modelName}`}
-                  aria-label={`Copy báo giá ${category.name} ${item.modelName}`}
-                  className={`min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border transition-colors duration-150 shrink-0 active:scale-[0.95] ${
+                  title={`Copy báo giá ${cleanCategoryName} - ${cleaned.fullClean}`}
+                  aria-label={`Copy báo giá ${cleanCategoryName} ${cleaned.fullClean}`}
+                  className={`p-1.5 transition-colors rounded-md active:scale-[0.95] ${
                     isRowCopied
-                      ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                      : 'bg-slate-50 border-slate-200/80 text-slate-500 hover:bg-blue-50 hover:border-blue-200 hover:text-blue-700'
+                      ? 'text-emerald-600'
+                      : 'text-gray-400 hover:text-blue-600'
                   }`}
                 >
                   {isRowCopied ? (

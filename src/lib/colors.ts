@@ -203,3 +203,47 @@ export function getCategoryIcon(categoryName: string): LucideIcon {
   }
   return Wrench;
 }
+
+/**
+ * Exact 4px left-border color class per service category for Compact Horizontal Cards:
+ * - Màn hình: #2563EB (blue)
+ * - Pin Bison: #0284C7 (sky/cyan)
+ * - Pin: #16A34A (green)
+ * - Ép kính: #0D9488 (teal/emerald)
+ * - Cụm sạc: #7C3AED (purple)
+ * - Kính lưng: #334155 (dark slate)
+ * - Camera: #D97706 (amber/orange)
+ * - Loa / FaceID: #E11D48 (rose/crimson)
+ */
+export function getCompactCategoryBorderClass(
+  categoryName: string,
+  fallbackColor?: CategoryColor | string
+): string {
+  const norm = normalizeText(categoryName);
+  if (norm.includes('man hinh') || norm.includes('man ') || norm === 'man') {
+    return 'border-l-[#2563EB]';
+  }
+  if (norm.includes('bison')) {
+    return 'border-l-[#0284C7]';
+  }
+  if (norm.includes('pin')) {
+    return 'border-l-[#16A34A]';
+  }
+  if (norm.includes('ep kinh') || norm.includes('kinh man') || norm.includes('mat kinh')) {
+    return 'border-l-[#0D9488]';
+  }
+  if (norm.includes('sac') || norm.includes('chan sac') || norm.includes('cap sac')) {
+    return 'border-l-[#7C3AED]';
+  }
+  if (norm.includes('kinh lung') || norm.includes('lung') || norm.includes('vo') || norm.includes('suon')) {
+    return 'border-l-[#334155]';
+  }
+  if (norm.includes('cam')) {
+    return 'border-l-[#D97706]';
+  }
+  if (norm.includes('loa') || norm.includes('face') || norm.includes('mic') || norm.includes('am thanh')) {
+    return 'border-l-[#E11D48]';
+  }
+  return getCategoryTheme(fallbackColor ?? 'blue').borderLeft;
+}
+

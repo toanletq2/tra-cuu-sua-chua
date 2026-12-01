@@ -756,6 +756,182 @@ export function searchPriceItems(
 }
 
 /**
+ * Clean up noisy retail model names for display:
+ * - Strip leading bullets (◦, •, ·, -, *)
+ * - Deduplicate repeated brand prefixes (e.g. "iPhone iPhone 12 Pro Max" -> "iPhone 12 Pro Max")
+ * - Extract parenthetical notes (e.g. "(4.600 mAh)") separately for compact card rendering.
+ */
+export function cleanRetailModelDisplay(rawModel: string): {
+  baseModel: string;
+  note: string;
+  fullClean: string;
+} {
+  let text = sanitizeUniformText(rawModel)
+    .replace(/^[\s◦•·▪▫●○►▸‣–—\-*>]+/u, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // Fix repeated brand words like "iPhone iPhone 12 Pro Max" or "Samsung Samsung A50"
+  text = text.replace(/\b(iPhone|Samsung|Oppo|Xiaomi|Redmi|Realme|Vivo|iPad)(\s+\1)+\b/gi, '$1');
+
+  // Extract parenthetical notes such as "(4.600 mAh)" or "(Dung lượng cao)"
+  const notes: string[] = [];
+  const withoutNotes = text
+    .replace(/\(([^()]+)\)/g, (_, inner: string) => {
+      const cleanedInner = inner.replace(/\s+/g, ' ').trim();
+      if (cleanedInner) {
+        notes.push(`(${cleanedInner})`);
+      }
+      return ' ';
+    })
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const baseModel = withoutNotes || text;
+  const note = notes.join(' ');
+  const fullClean = note ? `${baseModel} ${note}` : baseModel;
+
+  return { baseModel, note, fullClean };
+}
+
+function formatThousandsK(thousands: number): string {
+  const rounded = Math.round(thousands);
+  if (rounded >= 1000) {
+    return `${rounded.toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.')}k`;
+  }
+  return `${rounded}k`;
+}
+
+/**
+ * Normalize a single retail price string to canonical "XXXk" format:
+ * - Strip "đ" / "vnđ" / "vnd", lowercase "K" -> "k"
+ * - Convert full VND numbers >= 10.000 (e.g. "850.000đ", "550.000", "1.250.000") -> "850k", "550k", "1.250k"
+ * - Convert "1tr5" / "1.5tr" -> "1.500k"
+ * - Append "k" to bare price numbers < 10.000 (e.g. "650" -> "650k", "1250" -> "1.250k")
+ */
+export function normalizeSingleRetailPriceToken(rawToken: string): string {
+  let token = sanitizeUniformText(rawToken)
+    .replace(/^[\s◦•·▪▫–—\-:]+/u, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!token) return '';
+
+  // Remove trailing currency markers attached to numbers ("850.000đ", "850k đ", "550.000 vnđ")
+  token = token.replace(/(\d|k)\s*(?:vnđ|vnd|đ)(?=$|[\s,.;:)|/–—-])/giu, '$1');
+
+  // Convert "1tr5" / "1tr450" / "1.5tr" / "2tr" -> "1.500k", "1.450k", "2.000k"
+  token = token.replace(
+    /\b(\d+)(?:[.,](\d{1,3}))?\s*tr(?:iệu|ieu)?(\d{1,3})?\b/gi,
+    (_m, wholeStr: string, decStr?: string, tailStr?: string) => {
+      const whole = parseInt(wholeStr, 10);
+      if (tailStr) {
+        const padded = parseInt(tailStr.padEnd(3, '0').slice(0, 3), 10);
+        return formatThousandsK(whole * 1000 + padded);
+      }
+      if (decStr) {
+        const padded = parseInt(decStr.padEnd(3, '0').slice(0, 3), 10);
+        return formatThousandsK(whole * 1000 + padded);
+      }
+      return formatThousandsK(whole * 1000);
+    }
+  );
+
+  // Convert full VND grouped numbers like "850.000", "1.250.000", "1,250,000" (>= 10,000) -> "850k", "1.250k"
+  token = token.replace(
+    /\b(\d{1,3}(?:[.,]\d{3})+)\b(?!\s*(?:k|mah|gb|tb|hz|w|mm|cm|inch|%|thang|tháng|nam|năm))/gi,
+    (match) => {
+      const digits = match.replace(/[.,]/g, '');
+      const val = parseInt(digits, 10);
+      if (Number.isNaN(val)) return match;
+      if (val >= 10_000) {
+        return formatThousandsK(val / 1000);
+      }
+      if (val >= 10) {
+        return formatThousandsK(val);
+      }
+      return match;
+    }
+  );
+
+  // Convert ungrouped full VND numbers >= 10000 (e.g. "850000", "1250000") -> "850k", "1.250k"
+  token = token.replace(
+    /\b(\d{5,8})\b(?!\s*(?:k|mah|gb|tb|hz|w|mm|cm|inch|%))/gi,
+    (match) => {
+      const val = parseInt(match, 10);
+      if (Number.isNaN(val) || val < 10_000) return match;
+      return formatThousandsK(val / 1000);
+    }
+  );
+
+  // Normalize existing "k"/"K" suffix (e.g. "850 K" -> "850k", "1250K" -> "1.250k")
+  token = token.replace(/\b(\d{1,3}(?:[.,]\d{3})+|\d{1,5})\s*k\b/gi, (_m, numPart: string) => {
+    const digits = numPart.replace(/[.,]/g, '');
+    const val = parseInt(digits, 10);
+    if (Number.isNaN(val) || val <= 0) return _m;
+    return formatThousandsK(val);
+  });
+
+  // If the entire token is just a bare integer < 10,000 (e.g. "650", "1250"), append "k"
+  if (/^\d{2,4}$/.test(token)) {
+    const val = parseInt(token, 10);
+    if (val >= 10 && val < 10_000) {
+      return formatThousandsK(val);
+    }
+  }
+
+  // Handle labeled price without "k" at the end of token (e.g. "Zin 1250", "OLED GX: 650", "Loại tốt 550")
+  token = token.replace(
+    /(^|[\s:–—-])(\d{2,4})$/,
+    (match, prefix: string, numStr: string) => {
+      const val = parseInt(numStr, 10);
+      // Avoid turning small option numbers like "Loại 1" / "Loại 2" into "1k"
+      if (Number.isNaN(val) || val < 20 || val >= 10_000) return match;
+      return `${prefix}${formatThousandsK(val)}`;
+    }
+  );
+
+  return token.replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Split multi-price strings containing "|" or "/" (e.g. "550k | 700k", "550k / 700k")
+ * and normalize every price token to clean "XXXk" format.
+ */
+export function normalizeRetailPriceTokens(prices: string[], priceRaw?: string): string[] {
+  const sourceList = prices && prices.length > 0 ? prices : priceRaw ? [priceRaw] : [];
+  const expanded: string[] = [];
+
+  for (const entry of sourceList) {
+    const cleanEntry = sanitizeUniformText(entry).trim();
+    if (!cleanEntry) continue;
+
+    // Split on "|" unconditionally
+    const pipeParts = cleanEntry.split(/\s*\|\s*/);
+    for (const part of pipeParts) {
+      const trimmedPart = part.trim();
+      if (!trimmedPart) continue;
+
+      // Split on "/" when both sides contain price numbers (e.g. "550k / 700k" or "550.000 / 700.000")
+      const slashParts = trimmedPart.split(/\s*\/\s*/);
+      if (
+        slashParts.length > 1 &&
+        slashParts.every((seg) => /\d{2,}/.test(seg))
+      ) {
+        for (const sp of slashParts) {
+          const normalized = normalizeSingleRetailPriceToken(sp);
+          if (normalized) expanded.push(normalized);
+        }
+      } else {
+        const normalized = normalizeSingleRetailPriceToken(trimmedPart);
+        if (normalized) expanded.push(normalized);
+      }
+    }
+  }
+
+  return expanded;
+}
+
+/**
  * Format a clean Zalo-ready quote message for a single item (or a single tier).
  */
 export function formatZaloQuote(
@@ -765,10 +941,14 @@ export function formatZaloQuote(
   zaloFooter?: string,
   singlePrice?: string
 ): string {
-  const priceText = singlePrice ?? item.prices.join(' – ');
+  const cleanedModel = cleanRetailModelDisplay(item.modelName).fullClean;
+  const normalizedPrices = normalizeRetailPriceTokens(item.prices, item.priceRaw);
+  const priceText = singlePrice
+    ? normalizeSingleRetailPriceToken(singlePrice)
+    : normalizedPrices.join(' – ');
   const lines = [
-    `[${shopName}] Báo giá ${categoryName}`,
-    `• Model: ${item.modelName}`,
+    `[${shopName}] Báo giá ${sanitizeUniformText(categoryName)}`,
+    `• Model: ${cleanedModel}`,
     `• Giá: ${priceText}`,
   ];
   if (zaloFooter && zaloFooter.trim()) {
@@ -786,9 +966,15 @@ export function formatCombinedZaloQuote(
   shopName: string,
   zaloFooter?: string
 ): string {
-  const lines = [`[${shopName}] Báo giá sửa chữa "${queryLabel.trim()}":`];
-  for (const { item, category } of entries.slice(0, 12)) {
-    lines.push(`• ${category.name} (${item.modelName}): ${item.prices.join(' – ')}`);
+  const cleanHeaderLabel = cleanRetailModelDisplay(queryLabel).fullClean || queryLabel.trim();
+  const lines = [`[${shopName}] Báo giá sửa chữa "${cleanHeaderLabel}":`];
+  for (const { item, category } of entries.slice(0, 15)) {
+    const cleanedModel = cleanRetailModelDisplay(item.modelName);
+    const normalizedPrices = normalizeRetailPriceTokens(item.prices, item.priceRaw);
+    const noteSuffix = cleanedModel.note ? ` ${cleanedModel.note}` : '';
+    lines.push(
+      `• ${sanitizeUniformText(category.name)}${noteSuffix} (${cleanedModel.baseModel}): ${normalizedPrices.join(' – ')}`
+    );
   }
   if (zaloFooter && zaloFooter.trim()) {
     lines.push(zaloFooter.trim());
@@ -807,3 +993,4 @@ export function createSafeSlugId(name: string): string {
   const suffix = Math.random().toString(36).slice(2, 7);
   return `${base || 'danh-muc'}-${suffix}`;
 }
+
