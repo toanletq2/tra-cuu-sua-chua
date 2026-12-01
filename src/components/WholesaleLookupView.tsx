@@ -21,7 +21,6 @@ import {
 } from 'lucide-react';
 import {
   WHOLESALE_BRANDS,
-  WHOLESALE_GRADE_META,
   WholesaleBrand,
   WholesaleGrade,
   WholesaleItem,
@@ -32,6 +31,8 @@ import {
 import { normalizeText, sanitizeUniformText } from '../lib/parser';
 import {
   buildWholesaleComparisonCards,
+  calculateCustomerPriceFromWholesale,
+  formatCustomerQuoteForCopy,
   groupComparisonCardsByModel,
   WholesaleComparisonCardData,
   WholesaleModelAccordionGroup,
@@ -395,29 +396,35 @@ const WholesalePartDetailBlock: React.FC<WholesalePartDetailBlockProps> = ({
               </span>
             </div>
 
-            {/* Compact Single-Row Supplier Quotes (Sorted Low -> High) */}
+            {/* Compact Supplier Quotes: Independent Vốn & Khách Prices + Customer Copy */}
             <div className="divide-y divide-gray-100">
               {sortedQuotes.map((quote, qIdx) => {
                 const rowKey = `${card.key}-${section.grade}-${quote.supplierId}-${qIdx}`;
                 const dateInfo = formatCompactQuoteDate(quote.supplierUpdatedAt);
                 const isCopied = copiedRowKey === rowKey;
                 const isFirstCheapest = qIdx === 0 && quote.amount > 0;
+                const customerPrice = calculateCustomerPriceFromWholesale(quote.amount);
 
                 return (
                   <div
                     key={rowKey}
-                    className={`px-3 py-2 flex items-center justify-between gap-2 transition-colors ${
+                    className={`px-3 py-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5 sm:gap-3 transition-colors ${
                       isFirstCheapest
                         ? 'bg-[#F0FDF4]'
                         : 'bg-white hover:bg-slate-50/60'
                     }`}
                   >
-                    {/* Left: Supplier Name + Compact Date (& Subtype tag) */}
+                    {/* Left / Top: Supplier Name + "Rẻ nhất" + Compact Date (& Subtype/Note) */}
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-baseline gap-1.5 min-w-0">
+                      <div className="flex items-center gap-1.5 min-w-0">
                         <span className="text-[13.5px] sm:text-sm font-semibold text-[#1E293B] truncate">
                           {sanitizeUniformText(quote.supplierName)}
                         </span>
+                        {isFirstCheapest && (
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-[#16A34A] text-white text-[10px] font-bold tracking-wide whitespace-nowrap shrink-0">
+                            Rẻ nhất
+                          </span>
+                        )}
                         <span
                           className={`text-[11px] shrink-0 whitespace-nowrap ${
                             dateInfo.isStale
@@ -442,48 +449,50 @@ const WholesalePartDetailBlock: React.FC<WholesalePartDetailBlockProps> = ({
                       )}
                     </div>
 
-                    {/* Right: Cheapest Badge + Aligned Tabular Price + Compact Actions */}
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {isFirstCheapest && (
-                        <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-[#16A34A] text-white text-[10px] font-bold tracking-wide whitespace-nowrap">
-                          Rẻ nhất
-                        </span>
-                      )}
-                      <span
-                        className={`text-sm sm:text-[15px] font-extrabold tabular-nums text-right min-w-[50px] ${
-                          isFirstCheapest ? 'text-[#15803D]' : 'text-[#0F172A]'
-                        }`}
-                      >
-                        {quote.displayPrice}
+                    {/* Right / Bottom: Distinct Vốn & Khách Prices + Copy Button + Admin Pencil */}
+                    <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
+                      <span className="text-xs sm:text-[13px] font-medium text-[#475569] tabular-nums whitespace-nowrap">
+                        Vốn:{' '}
+                        <strong className="font-semibold text-[#475569]">
+                          {quote.displayPrice}
+                        </strong>
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => onCopyQuote(card, quote, rowKey)}
-                        aria-label={`Copy giá ${quote.supplierName}`}
-                        title="Copy báo giá"
-                        className={`min-h-[32px] min-w-[32px] flex items-center justify-center rounded-lg border transition-colors ${
-                          isCopied
-                            ? 'bg-emerald-600 border-emerald-600 text-white'
-                            : 'bg-white border-slate-200/90 text-slate-400 hover:text-emerald-700 hover:border-emerald-300'
-                        }`}
-                      >
-                        {isCopied ? (
-                          <Check className="w-3.5 h-3.5" />
-                        ) : (
-                          <Copy className="w-3.5 h-3.5" />
-                        )}
-                      </button>
-                      {isAdmin && (
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span className="inline-flex items-center px-2 py-1 rounded-md bg-[#EFF6FF] border border-blue-200/80 text-xs sm:text-[13px] font-extrabold text-[#1D4ED8] tabular-nums whitespace-nowrap">
+                          Khách: {customerPrice.displayPrice}
+                        </span>
+
                         <button
                           type="button"
-                          onClick={() => onQuickEditQuote(card, quote)}
-                          aria-label={`Sửa nhanh giá ${quote.supplierName}`}
-                          title={`Sửa nhanh giá ${quote.supplierName}`}
-                          className="min-h-[32px] min-w-[32px] flex items-center justify-center rounded-lg border border-slate-200/90 bg-white text-slate-500 hover:text-blue-700 hover:border-blue-300 hover:bg-blue-50/50 transition-colors"
+                          onClick={() => onCopyQuote(card, quote, rowKey)}
+                          aria-label={`Copy giá báo khách ${customerPrice.displayPrice}`}
+                          title={`Copy báo giá khách (${customerPrice.displayPrice})`}
+                          className={`min-h-[32px] min-w-[32px] flex items-center justify-center rounded-lg border transition-colors ${
+                            isCopied
+                              ? 'bg-emerald-600 border-emerald-600 text-white'
+                              : 'bg-white border-blue-200/90 text-[#1D4ED8] hover:bg-[#EFF6FF] hover:border-blue-300'
+                          }`}
                         >
-                          <Pencil className="w-3.5 h-3.5" />
+                          {isCopied ? (
+                            <Check className="w-3.5 h-3.5" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
                         </button>
-                      )}
+
+                        {isAdmin && (
+                          <button
+                            type="button"
+                            onClick={() => onQuickEditQuote(card, quote)}
+                            aria-label={`Sửa nhanh giá ${quote.supplierName}`}
+                            title={`Sửa nhanh giá ${quote.supplierName}`}
+                            className="min-h-[32px] min-w-[32px] flex items-center justify-center rounded-lg border border-slate-200/90 bg-white text-slate-500 hover:text-blue-700 hover:border-blue-300 hover:bg-blue-50/50 transition-colors"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
                 );
@@ -789,17 +798,18 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
     quote: WholesaleSupplierQuoteRow,
     rowKey: string
   ) => {
-    const gradeMeta = WHOLESALE_GRADE_META[quote.grade];
-    const partLabel = card.partType === 'battery' ? 'PIN' : 'MÀN HÌNH';
-    const sharedText =
-      card.sharedModels.length > 1
-        ? ` (Dùng chung: ${card.sharedModels.join(' / ')})`
-        : '';
-    const copyText = `[${partLabel}] ${card.primaryTitle}${sharedText} · ${gradeMeta.shortTitle} (${quote.label}) · ${quote.supplierName}: ${quote.displayPrice}`;
+    const customerPrice = calculateCustomerPriceFromWholesale(quote.amount);
+    const copyText = formatCustomerQuoteForCopy({
+      partType: card.partType,
+      modelTitle: card.primaryTitle,
+      grade: quote.grade,
+      label: quote.label,
+      customerDisplayPrice: customerPrice.displayPrice,
+    });
     try {
       await navigator.clipboard.writeText(copyText);
       setCopiedRowKey(rowKey);
-      onNotify(`Đã copy giá nhập ${quote.supplierName}: ${quote.displayPrice}`);
+      onNotify(`Đã copy: ${copyText}`);
       window.setTimeout(() => {
         setCopiedRowKey((prev) => (prev === rowKey ? null : prev));
       }, 1600);

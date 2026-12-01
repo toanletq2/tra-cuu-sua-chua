@@ -1131,7 +1131,7 @@ function PriceLookupApp() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-5 right-4 sm:right-6 z-50 px-4 py-2.5 rounded-xl bg-slate-900 text-white text-sm font-medium shadow-lg whitespace-nowrap max-w-[92vw] truncate"
+          className="fixed bottom-5 right-4 sm:right-6 z-50 px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs sm:text-sm font-medium shadow-lg max-w-[92vw] sm:max-w-lg leading-snug break-words"
         >
           {toastMessage}
         </div>

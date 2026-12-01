@@ -1754,3 +1754,151 @@ export function syncWholesaleRawTextOnDelete(
     .trim()
     .slice(0, WHOLESALE_LIMITS.RAW_TEXT_MAX);
 }
+
+// --- CUSTOMER QUOTE PRICING & COPY FORMATTER (PER-SUPPLIER) ---
+
+export interface WholesaleCustomerPriceResult {
+  costVnd: number;
+  customerVnd: number;
+  customerThousands: number;
+  displayPrice: string;
+}
+
+/**
+ * Calculate retail customer quote price independently from a supplier's wholesale cost (V):
+ * 1. Normalize V to full VND (if < 10,000, multiply by 1,000).
+ * 2. Compute base price across 4 tiers:
+ *    - V < 500,000:           V + 300,000
+ *    - 500,000 <= V <= 1.5M:  (V * 1.35) + 150,000
+ *    - 1.5M < V <= 3.5M:      (V * 1.25) + 250,000
+ *    - V > 3.5M:              (V * 1.15) + 450,000
+ * 3. Ceil up to nearest 10,000 VND (e.g. 520k, 900k, 1.640k).
+ */
+export function calculateCustomerPriceFromWholesale(
+  rawAmount: number
+): WholesaleCustomerPriceResult {
+  if (!Number.isFinite(rawAmount) || rawAmount <= 0) {
+    return {
+      costVnd: 0,
+      customerVnd: 0,
+      customerThousands: 0,
+      displayPrice: '0k',
+    };
+  }
+
+  const costVnd = rawAmount < 10_000 ? rawAmount * 1_000 : rawAmount;
+
+  let baseVnd: number;
+  if (costVnd < 500_000) {
+    baseVnd = costVnd + 300_000;
+  } else if (costVnd <= 1_500_000) {
+    baseVnd = (costVnd * 135) / 100 + 150_000;
+  } else if (costVnd <= 3_500_000) {
+    baseVnd = (costVnd * 125) / 100 + 250_000;
+  } else {
+    baseVnd = (costVnd * 115) / 100 + 450_000;
+  }
+
+  // Guard against IEEE-754 micro-overflow (e.g. 1890000.0000000002) before Math.ceil
+  const exactBaseVnd = Math.round(baseVnd * 100) / 100;
+  const customerVnd = Math.ceil(exactBaseVnd / 10_000) * 10_000;
+  const customerThousands = customerVnd / 1_000;
+
+  return {
+    costVnd,
+    customerVnd,
+    customerThousands,
+    displayPrice: formatWholesaleAmount(customerThousands),
+  };
+}
+
+const GENERIC_SCREEN_LABELS = new Set([
+  '',
+  'qx',
+  'lcd',
+  'ic',
+  'oled',
+  'zin',
+  'khac',
+  'gia',
+  'loai 1',
+  'loai 2',
+  'man',
+  'man hinh',
+  'man thuong',
+  'thuong',
+  'chuan',
+]);
+
+const GENERIC_BATTERY_LABELS = new Set([
+  '',
+  'pin',
+  'pin chuan',
+  'pin thuong',
+  'pin dlc',
+  'pin loai tot',
+  'pin tot',
+  'chuan',
+  'thuong',
+  'dlc',
+  'loai tot',
+  'tot',
+  'loai 1',
+  'loai 2',
+  'khac',
+  'gia',
+]);
+
+/**
+ * Format a clean customer-facing Zalo quote sentence.
+ * Strictly NEVER includes wholesale cost or supplier name.
+ */
+export function formatCustomerQuoteForCopy(params: {
+  partType: WholesalePartType;
+  modelTitle: string;
+  grade: WholesaleGrade;
+  label?: string;
+  customerDisplayPrice: string;
+}): string {
+  const cleanModel = sanitizeUniformText(params.modelTitle).trim();
+  const cleanLabel = sanitizeUniformText(params.label || '')
+    .replace(/[()]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const normLabel = normalizeText(cleanLabel);
+
+  if (params.partType === 'battery') {
+    let batteryTypeText: string;
+    if (cleanLabel && !GENERIC_BATTERY_LABELS.has(normLabel)) {
+      batteryTypeText = /^pin\b/i.test(cleanLabel) ? cleanLabel : `Pin ${cleanLabel}`;
+    } else if (params.grade === 'bat_dlc') {
+      batteryTypeText = 'Pin DLC / Loại tốt';
+    } else {
+      batteryTypeText = 'Pin Chuẩn / Thường';
+    }
+    return `Thay pin ${cleanModel} (${batteryTypeText}): ${params.customerDisplayPrice}`;
+  }
+
+  let screenTypeText: string;
+  if (cleanLabel && !GENERIC_SCREEN_LABELS.has(normLabel)) {
+    screenTypeText = cleanLabel;
+  } else {
+    switch (params.grade) {
+      case 'lcd':
+        screenTypeText = 'Loại LCD / QX';
+        break;
+      case 'oled':
+        screenTypeText = 'Loại IC / OLED';
+        break;
+      case 'zin':
+        screenTypeText = 'Loại Zin';
+        break;
+      default:
+        screenTypeText = 'Loại tiêu chuẩn';
+        break;
+    }
+  }
+
+  return `Thay màn hình ${cleanModel} (${screenTypeText}): ${params.customerDisplayPrice}`;
+}
+
