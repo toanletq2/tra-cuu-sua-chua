@@ -23,24 +23,6 @@ export function normalizeText(input: string): string {
 }
 
 /**
- * Split raw price text (e.g. "850k – 1.400k – 1.550k – 2.500k") into discrete price tiers.
- */
-export function splitPriceTiers(priceRaw: string): string[] {
-  const parts = priceRaw
-    .split(/\s*[–—-]\s*/)
-    .map((p) => p.trim())
-    .filter((p) => p.length > 0)
-    .slice(0, VALIDATION_LIMITS.PRICE_TIERS_MAX_COUNT)
-    .map((p) => p.slice(0, VALIDATION_LIMITS.PRICE_TIER_MAX_LENGTH));
-
-  if (parts.length === 0) {
-    const fallback = priceRaw.trim().slice(0, VALIDATION_LIMITS.PRICE_TIER_MAX_LENGTH);
-    return fallback ? [fallback] : [];
-  }
-  return parts;
-}
-
-/**
  * Normalize text so fancy Unicode mathematical bold/italic characters (e.g. from Zalo/Facebook),
  * fullwidth characters, zero-width marks, and decomposed Vietnamese NFD accents all become
  * clean canonical NFC text that renders uniformly in Be Vietnam Pro.
@@ -53,6 +35,291 @@ export function sanitizeUniformText(input: string): string {
     .replace(/\r\n?/g, '\n')
     .replace(/[\u200B-\u200D\u2060\uFEFF]/g, '')
     .replace(/\u00A0/g, ' ');
+}
+
+/**
+ * Normalize price portion (after ":") without altering numeric values:
+ * only collapses extra whitespace and unifies price tier separators to " – ".
+ */
+export function normalizePricePortion(priceRaw: string): string {
+  const clean = sanitizeUniformText(priceRaw).trim();
+  if (!clean) return '';
+  return clean
+    .replace(/\s*[–—-]\s*/g, ' – ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Split raw price text (e.g. "850k – 1.400k – 1.550k – 2.500k") into discrete price tiers.
+ */
+export function splitPriceTiers(priceRaw: string): string[] {
+  const parts = sanitizeUniformText(priceRaw)
+    .split(/\s*[–—-]\s*/)
+    .map((p) => p.trim())
+    .filter((p) => p.length > 0)
+    .slice(0, VALIDATION_LIMITS.PRICE_TIERS_MAX_COUNT)
+    .map((p) => p.slice(0, VALIDATION_LIMITS.PRICE_TIER_MAX_LENGTH));
+
+  if (parts.length === 0) {
+    const fallback = sanitizeUniformText(priceRaw)
+      .trim()
+      .slice(0, VALIDATION_LIMITS.PRICE_TIER_MAX_LENGTH);
+    return fallback ? [fallback] : [];
+  }
+  return parts;
+}
+
+// Non-Apple / non-iPhone brand safety dictionary
+const NON_IPHONE_BRAND_REGEX =
+  /\b(samsung|galaxy|oppo|reno|xiaomi|redmi|poco|vivo|realme|nokia|huawei|honor|sony|xperia|pixel|google|asus|rog|oneplus|tecno|infinix|itel|vsmart|bphone|lg|motorola|moto|lenovo|ipad|macbook|watch|airpods|vertu|meizu|nubia|nothing|zte|iqoo|black\s*shark)\b/i;
+
+export function isNonIphoneBrandText(text: string): boolean {
+  return NON_IPHONE_BRAND_REGEX.test(normalizeText(text));
+}
+
+/**
+ * Check if a string looks like an iPhone model token/shorthand even without "iPhone" prefix
+ * (e.g. "11 pro max", "13 pm", "6s", "6sp", "7pl", "8+", "xsm", "xr", "xs", "se", "12/12pro").
+ */
+function looksLikeIphoneModelShorthand(text: string): boolean {
+  const norm = normalizeText(text);
+  if (!norm) return false;
+  if (/\b(iphone|i phone|ip)\b/.test(norm)) return true;
+
+  // Check slash-separated segments: all segments must look like iPhone models
+  const segments = norm
+    .split('/')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (segments.length === 0) return false;
+
+  const iphoneSegmentRegex =
+    /^(?:(?:ip|iphone|i phone)\s*)?(?:(?:[4-9]|1[0-9]|2[0-9])(?:s|c|e|p|pl|plus|pm|prm|pmax|promax|pro|mini|air|\+|\s*(?:s|plus|pl|p|pro\s*max|promax|pmax|prm|pm|pro|mini|air|\+))*|x(?:s\s*max|smax|sm|s|r)?|se(?:\s*(?:2|3|2020|2022|2024|gen\s*[23]))?)$/i;
+
+  return segments.every((seg) => iphoneSegmentRegex.test(seg));
+}
+
+function normalizeIphoneSegment(segment: string): {
+  text: string;
+  hadIphonePrefix: boolean;
+} {
+  let s = sanitizeUniformText(segment).trim();
+  let hadIphonePrefix = false;
+
+  // Strip leading "iphone", "i phone", "ip" prefix
+  const prefixMatch = s.match(/^(?:i\s*phone|ip)(?=\s|\d|x\b|xr\b|xs\b|se\b|\/|$)\s*/i);
+  if (prefixMatch) {
+    hadIphonePrefix = true;
+    s = s.slice(prefixMatch[0].length).trim();
+  }
+
+  // Fused & shorthand replacements (order matters: longest / most specific first)
+  s = s
+    // 12pm / 12 prm / 12 promax / 12 pmax / 12 pro max -> 12 Pro Max
+    .replace(/\b(\d{1,2})\s*(?:pro\s*max|promax|pmax|prm|pm)\b/gi, '$1 Pro Max')
+    // xsm / xsmax / xs max -> XS Max
+    .replace(/\bxs\s*max\b/gi, 'XS Max')
+    .replace(/\b(?:xsmax|xsm)\b/gi, 'XS Max')
+    // 13pro / 14 pro -> 13 Pro
+    .replace(/\b(\d{1,2})\s*pro\b/gi, '$1 Pro')
+    // 6sp / 6s plus / 6spl / 6s+ -> 6s Plus
+    .replace(/\b6s\s*(?:plus|pl|p|\+)(?=$|[\s/])/gi, '6s Plus')
+    // 6p / 7p / 8p -> 6 Plus / 7 Plus / 8 Plus
+    .replace(/\b([6-8])\s*p(?=$|[\s/])/gi, '$1 Plus')
+    // 7pl / 8+ / 14plus -> 7 Plus / 8 Plus / 14 Plus
+    .replace(/\b(\d{1,2})\s*(?:plus|pl|\+)(?=$|[\s/])/gi, '$1 Plus')
+    // 12mini / 13 mini -> 12 mini
+    .replace(/\b(\d{1,2})\s*mini\b/gi, '$1 mini')
+    // 17air / 17 air -> 17 Air
+    .replace(/\b(\d{1,2})\s*air\b/gi, '$1 Air')
+    // 6s -> 6s
+    .replace(/\b6s\b/gi, '6s')
+    // xs / xr / se / x -> uppercase
+    .replace(/\bxs\b/gi, 'XS')
+    .replace(/\bxr\b/gi, 'XR')
+    .replace(/\bse\b/gi, 'SE')
+    .replace(/\bx\b/gi, 'X')
+    // Standalone tokens if separated
+    .replace(/\b(?:pro\s*max|promax|pmax|prm|pm)\b/gi, 'Pro Max')
+    .replace(/\bpro\b/gi, 'Pro')
+    .replace(/\b(?:plus|pl)\b/gi, 'Plus')
+    .replace(/\bmini\b/gi, 'mini')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return { text: s, hadIphonePrefix };
+}
+
+/**
+ * Normalize a model name (before ":") using safe iPhone normalization rules.
+ * Leaves Samsung, Oppo, Xiaomi, Vivo, Realme, iPad, etc. untouched.
+ */
+export function normalizeIphoneModelName(
+  rawModelName: string,
+  groupContext = ''
+): string {
+  const clean = sanitizeUniformText(rawModelName).replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+
+  // Safety guard: never apply iPhone rules to other brands
+  if (isNonIphoneBrandText(clean) || isNonIphoneBrandText(groupContext)) {
+    return clean.replace(/\s*\/\s*/g, ' / ');
+  }
+
+  // Case 1: Leading Vietnamese service prefix before "ip"/"iphone"
+  // e.g. "Kính lưng ip 12 / 12pro" -> "Kính lưng iPhone 12 / 12 Pro"
+  const embeddedPrefixMatch = clean.match(/^(.+?\s+)(?=(?:i\s*phone|ip)\b)/i);
+  if (embeddedPrefixMatch) {
+    const leadingText = embeddedPrefixMatch[1].trim();
+    const rest = clean.slice(embeddedPrefixMatch[0].length).trim();
+    const normalizedRest = normalizeIphoneModelName(rest, groupContext);
+    return `${leadingText} ${normalizedRest}`.replace(/\s+/g, ' ').trim();
+  }
+
+  const inIphoneGroup = /\b(iphone|i phone|ip)\b/i.test(normalizeText(groupContext));
+  const shouldNormalizeAsIphone =
+    looksLikeIphoneModelShorthand(clean) ||
+    (inIphoneGroup && /^(?:[4-9]|1[0-9]|2[0-9]|x|se)/i.test(clean));
+
+  if (!shouldNormalizeAsIphone) {
+    return clean.replace(/\s*\/\s*/g, ' / ');
+  }
+
+  const rawSegments = clean
+    .split('/')
+    .map((part) => part.trim())
+    .filter(Boolean);
+
+  if (rawSegments.length === 0) return clean;
+
+  const normalizedSegments = rawSegments.map((seg) => normalizeIphoneSegment(seg));
+  const joined = normalizedSegments
+    .map((s) => s.text)
+    .filter(Boolean)
+    .join(' / ');
+
+  if (!joined) return clean;
+
+  return `iPhone ${joined}`.replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Normalize group header lines (ending with ":"), e.g.:
+ * "dong ip 12 series:" -> "Dòng iPhone 12 Series:"
+ */
+export function normalizeGroupHeader(rawHeaderWithoutColon: string): string {
+  const clean = sanitizeUniformText(rawHeaderWithoutColon)
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean) return '';
+
+  if (isNonIphoneBrandText(clean)) {
+    const spaced = clean.replace(/\s*\/\s*/g, ' / ');
+    return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+  }
+
+  let s = clean
+    .replace(/^dong\b/i, 'Dòng')
+    .replace(/^dòng\b/i, 'Dòng')
+    .replace(/\b(?:i\s*phone|ip)\b/gi, 'iPhone')
+    .replace(/\bseries\b/gi, 'Series')
+    .replace(/\bxs\s*max\b/gi, 'XS Max')
+    .replace(/\b(?:xsmax|xsm)\b/gi, 'XS Max')
+    .replace(/\bxs\b/gi, 'XS')
+    .replace(/\bxr\b/gi, 'XR')
+    .replace(/\bse\b/gi, 'SE')
+    .replace(/\bx\b/gi, 'X')
+    .replace(/\b(?:pro\s*max|promax|pmax|prm|pm)\b/gi, 'Pro Max')
+    .replace(/\bpro\b/gi, 'Pro')
+    .replace(/\b(?:plus|pl)\b/gi, 'Plus')
+    .replace(/\bmini\b/gi, 'mini')
+    .replace(/\s*\/\s*/g, ' / ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // Capitalize first letter unless it starts with "iPhone"
+  if (s && !s.startsWith('iPhone')) {
+    s = s.charAt(0).toUpperCase() + s.slice(1);
+  }
+
+  return s;
+}
+
+export interface RawTextNormalizeResult {
+  normalizedText: string;
+  changedLinesCount: number;
+  changes: Array<{
+    lineNumber: number;
+    before: string;
+    after: string;
+  }>;
+}
+
+/**
+ * Run the iPhone Name Normalizer over an entire raw text price table.
+ * Preserves blank lines, original bullet markers, and exact numeric prices.
+ */
+export function normalizeRawPriceTableText(rawText: string): RawTextNormalizeResult {
+  const cleanRaw = sanitizeUniformText(rawText);
+  const lines = cleanRaw.split('\n');
+  let currentGroup = '';
+  const outputLines: string[] = [];
+  const changes: Array<{ lineNumber: number; before: string; after: string }> = [];
+
+  for (let i = 0; i < lines.length; i++) {
+    const originalLine = lines[i];
+    const trimmed = originalLine.trim();
+    if (!trimmed) {
+      outputLines.push('');
+      continue;
+    }
+
+    // Detect and preserve leading bullet marker if present
+    const bulletMatch = trimmed.match(/^([•◦▪▫●○►▶➤\-–—*+]\s*|o\s+)/i);
+    const bulletPrefix = bulletMatch ? '• ' : '';
+    const withoutBullet = bulletMatch
+      ? trimmed.slice(bulletMatch[0].length).trim()
+      : trimmed;
+
+    const colonIndex = withoutBullet.indexOf(':');
+    if (colonIndex === -1) {
+      outputLines.push(trimmed);
+      continue;
+    }
+
+    const beforeColon = withoutBullet.slice(0, colonIndex).trim();
+    const afterColon = withoutBullet.slice(colonIndex + 1).trim();
+
+    let nextLine = trimmed;
+
+    if (beforeColon.length > 0 && afterColon.length === 0) {
+      // Group header line
+      const normHeader = normalizeGroupHeader(beforeColon);
+      currentGroup = normHeader;
+      nextLine = `${normHeader}:`;
+    } else if (beforeColon.length > 0 && afterColon.length > 0) {
+      // Model + Price line
+      const normModel = normalizeIphoneModelName(beforeColon, currentGroup);
+      const normPrice = normalizePricePortion(afterColon);
+      nextLine = `${bulletPrefix}${normModel}: ${normPrice}`;
+    }
+
+    if (nextLine !== trimmed) {
+      changes.push({
+        lineNumber: i + 1,
+        before: trimmed,
+        after: nextLine,
+      });
+    }
+    outputLines.push(nextLine);
+  }
+
+  return {
+    normalizedText: outputLines.join('\n'),
+    changedLinesCount: changes.length,
+    changes,
+  };
 }
 
 /**
@@ -152,33 +419,181 @@ export function parseRawPriceTable(rawText: string): ParseResult {
 }
 
 /**
+ * Rebuild a clean rawText string from an ordered list of PriceItems (fallback for 2-way sync).
+ */
+export function reconstructRawTextFromItems(items: PriceItem[]): string {
+  const sorted = [...items].sort((a, b) => a.sortOrder - b.sortOrder);
+  const lines: string[] = [];
+  let lastGroup = '';
+
+  for (const item of sorted) {
+    const group = sanitizeUniformText(item.groupName || '').trim();
+    if (group && group !== lastGroup) {
+      if (lines.length > 0) lines.push('');
+      lines.push(`${group}:`);
+      lastGroup = group;
+    }
+    const model = sanitizeUniformText(item.modelName).trim();
+    const price = normalizePricePortion(item.priceRaw || item.prices.join(' – '));
+    lines.push(`• ${model}: ${price}`);
+  }
+
+  return lines.join('\n').slice(0, VALIDATION_LIMITS.CATEGORY_RAW_TEXT_MAX);
+}
+
+/**
+ * Locate the exact line index in category.rawText matching a PriceItem.
+ */
+function findMatchingLineIndex(rawLines: string[], targetItem: PriceItem): number {
+  const targetModelNorm = normalizeText(targetItem.modelName);
+  const targetGroupNorm = normalizeText(targetItem.groupName || '');
+  const targetPriceNorm = normalizeText(targetItem.priceRaw || '');
+
+  let currentGroup = '';
+  let itemOrdinal = 0;
+  let exactMatchIdx = -1;
+  let modelAndGroupIdx = -1;
+  let modelOnlyIdx = -1;
+  let ordinalIdx = -1;
+
+  for (let i = 0; i < rawLines.length; i++) {
+    const trimmed = rawLines[i].trim();
+    if (!trimmed) continue;
+
+    const cleaned = trimmed
+      .replace(/^[•◦▪▫●○►▶➤\-–—*+]\s*/, '')
+      .replace(/^o\s+/i, '')
+      .trim();
+
+    const colonIndex = cleaned.indexOf(':');
+    if (colonIndex === -1) continue;
+
+    const beforeColon = cleaned.slice(0, colonIndex).trim();
+    const afterColon = cleaned.slice(colonIndex + 1).trim();
+
+    if (beforeColon.length > 0 && afterColon.length === 0) {
+      currentGroup = beforeColon;
+      continue;
+    }
+    if (beforeColon.length === 0 || afterColon.length === 0) continue;
+
+    const lineModelNorm = normalizeText(beforeColon);
+    const lineGroupNorm = normalizeText(currentGroup);
+    const linePriceNorm = normalizeText(afterColon);
+
+    if (
+      exactMatchIdx === -1 &&
+      lineModelNorm === targetModelNorm &&
+      lineGroupNorm === targetGroupNorm &&
+      linePriceNorm === targetPriceNorm
+    ) {
+      exactMatchIdx = i;
+    }
+    if (
+      modelAndGroupIdx === -1 &&
+      lineModelNorm === targetModelNorm &&
+      lineGroupNorm === targetGroupNorm
+    ) {
+      modelAndGroupIdx = i;
+    }
+    if (modelOnlyIdx === -1 && lineModelNorm === targetModelNorm) {
+      modelOnlyIdx = i;
+    }
+    if (ordinalIdx === -1 && itemOrdinal === targetItem.sortOrder) {
+      ordinalIdx = i;
+    }
+    itemOrdinal++;
+  }
+
+  if (exactMatchIdx !== -1) return exactMatchIdx;
+  if (modelAndGroupIdx !== -1) return modelAndGroupIdx;
+  if (modelOnlyIdx !== -1) return modelOnlyIdx;
+  return ordinalIdx;
+}
+
+/**
+ * 2-Way Sync: Update the exact line in category.rawText when an item is edited inline.
+ * Falls back to reconstructing rawText if the line cannot be matched cleanly.
+ */
+export function syncRawTextOnItemUpdate(
+  rawText: string,
+  oldItem: PriceItem,
+  newModelName: string,
+  newPriceRaw: string,
+  updatedCategoryItems: PriceItem[]
+): string {
+  const cleanRaw = sanitizeUniformText(rawText);
+  if (!cleanRaw.trim()) {
+    return reconstructRawTextFromItems(updatedCategoryItems);
+  }
+
+  const lines = cleanRaw.split('\n');
+  const matchIdx = findMatchingLineIndex(lines, oldItem);
+  if (matchIdx === -1) {
+    return reconstructRawTextFromItems(updatedCategoryItems);
+  }
+
+  const originalLine = lines[matchIdx];
+  const leadingWhitespace = originalLine.match(/^\s*/)?.[0] || '';
+  const trimmed = originalLine.trim();
+  const bulletMatch = trimmed.match(/^([•◦▪▫●○►▶➤\-–—*+]\s*|o\s+)/i);
+  const bulletPrefix = bulletMatch ? bulletMatch[0] : '• ';
+
+  lines[matchIdx] = `${leadingWhitespace}${bulletPrefix}${newModelName}: ${newPriceRaw}`;
+  return lines.join('\n').slice(0, VALIDATION_LIMITS.CATEGORY_RAW_TEXT_MAX);
+}
+
+/**
+ * 2-Way Sync: Remove the exact line from category.rawText when an item is deleted inline.
+ */
+export function syncRawTextOnItemDelete(
+  rawText: string,
+  deletedItem: PriceItem,
+  remainingCategoryItems: PriceItem[]
+): string {
+  const cleanRaw = sanitizeUniformText(rawText);
+  if (!cleanRaw.trim()) {
+    return reconstructRawTextFromItems(remainingCategoryItems);
+  }
+
+  const lines = cleanRaw.split('\n');
+  const matchIdx = findMatchingLineIndex(lines, deletedItem);
+  if (matchIdx === -1) {
+    return reconstructRawTextFromItems(remainingCategoryItems);
+  }
+
+  lines.splice(matchIdx, 1);
+  // Collapse triple+ blank lines left behind after deletion
+  const cleaned = lines
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  return cleaned.slice(0, VALIDATION_LIMITS.CATEGORY_RAW_TEXT_MAX);
+}
+
+/**
  * Expand common Vietnamese phone-repair shorthand in search queries.
- * Examples:
- * - "12 pm" / "12pm" / "12 prm" -> ["12", "pro", "max"]
- * - "ip 11 pro" / "ip11pro" -> ["iphone", "11", "pro"]
- * - "7+" / "7pl" -> ["7", "plus"]
- * - "xsm" -> ["xs", "max"]
- * - "ss s23u" -> ["samsung", "s23", "ultra"]
  */
 export function expandQueryTokens(rawQuery: string): string[] {
   let q = normalizeText(rawQuery);
   if (!q) return [];
 
-  // Replace standalone or attached '+' with ' plus '
   q = q.replace(/\+/g, ' plus ');
 
-  // Separate known attached shorthand patterns
   q = q
     .replace(/\bip(?=\d)/g, 'iphone ')
     .replace(/\bss(?=[a-z0-9])/g, 'samsung ')
-    .replace(/(\d)(pm|prm|promax)\b/g, '$1 pro max')
+    .replace(/(\d)(pm|prm|promax|pmax)\b/g, '$1 pro max')
     .replace(/(\d)(pro)\b/g, '$1 pro')
     .replace(/(\d)(plus|pl|pls)\b/g, '$1 plus')
     .replace(/(\d)(mini)\b/g, '$1 mini')
     .replace(/(\d)(ultra|u)\b/g, '$1 ultra')
+    .replace(/\b6sp\b/g, '6s plus')
     .replace(/\bxsm\b/g, 'xs max')
     .replace(/\bxsmax\b/g, 'xs max')
     .replace(/\bpromax\b/g, 'pro max')
+    .replace(/\bpmax\b/g, 'pro max')
     .replace(/\bprm\b/g, 'pro max')
     .replace(/\bpm\b/g, 'pro max')
     .replace(/\bpl\b/g, 'plus')
@@ -196,11 +611,6 @@ export function expandQueryTokens(rawQuery: string): string[] {
     .filter((t) => t.length > 0);
 }
 
-/**
- * Build searchable tokens from a PriceItem + its Category.
- * Also extracts combined slash-variant models like "iPhone 6 / 6s" or "iPhone 7 Plus / 8 Plus"
- * so "6s", "8 plus", "12 pro" match accurately.
- */
 function buildSearchableText(item: PriceItem, categoryName: string): {
   fullText: string;
   modelNormalized: string;
@@ -262,7 +672,6 @@ export function searchPriceItems(
       .split(/\s+/)
       .filter(Boolean);
 
-    // Every expanded query token must match either as a word prefix/exact or substring
     let allMatched = true;
     let score = 0;
 
@@ -270,8 +679,6 @@ export function searchPriceItems(
       const isNumericOrModelCode = /^\d+[a-z]?$/.test(token);
 
       if (isNumericOrModelCode) {
-        // For numeric model codes like "6", "6s", "11", "12", avoid matching "12" inside "1200k"
-        // Match against model/group words cleanly (exact match or prefix like "6" matching "6s")
         const exactModelWord = modelWords.includes(token);
         const prefixModelWord = modelWords.some((w) => w.startsWith(token));
         const exactAnyWord = words.includes(token);
@@ -290,7 +697,6 @@ export function searchPriceItems(
           break;
         }
       } else {
-        // Text token like "iphone", "pro", "max", "plus", "man", "pin"
         const exactModelWord = modelWords.includes(token);
         const prefixModelWord = modelWords.some((w) => w.startsWith(token));
         const inModel = modelNormalized.includes(token);
@@ -313,14 +719,12 @@ export function searchPriceItems(
 
     if (!allMatched) continue;
 
-    // Bonus for tighter/exact model match (e.g. searching "11 pro" puts "iPhone 11 Pro" above "iPhone 11 Pro Max")
     if (modelNormalized === rawNorm) {
       score += 100;
     } else if (modelNormalized.includes(tokens.join(' '))) {
       score += 40;
     }
 
-    // Penalize extra unmatched modifier words slightly ("pro max" vs "pro" when user only typed "pro")
     if (!tokens.includes('max') && modelWords.includes('max')) {
       score -= 8;
     }

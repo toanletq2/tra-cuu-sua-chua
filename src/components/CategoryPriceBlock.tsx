@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Check, Copy } from 'lucide-react';
+import { Check, Copy, Pencil } from 'lucide-react';
 import { Category, PriceItem } from '../types';
 import { getCategoryIcon, getCategoryTheme } from '../lib/colors';
 import { formatZaloQuote, sanitizeUniformText } from '../lib/parser';
@@ -9,6 +9,8 @@ interface CategoryPriceBlockProps {
   items: PriceItem[];
   shopName: string;
   zaloFooter?: string;
+  isAdmin?: boolean;
+  onQuickEdit?: (item: PriceItem, category: Category) => void;
   onCopied: (message: string) => void;
 }
 
@@ -42,6 +44,8 @@ export const CategoryPriceBlock: React.FC<CategoryPriceBlockProps> = ({
   items,
   shopName,
   zaloFooter,
+  isAdmin = false,
+  onQuickEdit,
   onCopied,
 }) => {
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -152,24 +156,38 @@ export const CategoryPriceBlock: React.FC<CategoryPriceBlockProps> = ({
                 </div>
               </div>
 
-              {/* Compact icon-only Copy button on right corner */}
-              <button
-                type="button"
-                onClick={() => handleCopy(item)}
-                title={`Copy báo giá ${category.name} - ${item.modelName}`}
-                aria-label={`Copy báo giá ${category.name} ${item.modelName}`}
-                className={`min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border transition-colors duration-150 shrink-0 active:scale-[0.95] ${
-                  isRowCopied
-                    ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                    : 'bg-slate-50 border-slate-200/80 text-slate-500 hover:bg-blue-50 hover:border-blue-200 hover:text-blue-700'
-                }`}
-              >
-                {isRowCopied ? (
-                  <Check className="w-4 h-4" />
-                ) : (
-                  <Copy className="w-4 h-4" />
+              {/* Compact action icon(s) on right corner */}
+              <div className="flex items-center gap-1.5 shrink-0">
+                {isAdmin && onQuickEdit && (
+                  <button
+                    type="button"
+                    onClick={() => onQuickEdit(item, category)}
+                    title={`Sửa nhanh ${item.modelName}`}
+                    aria-label={`Sửa nhanh giá ${category.name} ${item.modelName}`}
+                    className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border border-amber-200/90 bg-amber-50/70 text-amber-700 hover:bg-amber-100 hover:border-amber-300 transition-colors duration-150 shrink-0 active:scale-[0.95]"
+                  >
+                    <Pencil className="w-4 h-4" />
+                  </button>
                 )}
-              </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleCopy(item)}
+                  title={`Copy báo giá ${category.name} - ${item.modelName}`}
+                  aria-label={`Copy báo giá ${category.name} ${item.modelName}`}
+                  className={`min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border transition-colors duration-150 shrink-0 active:scale-[0.95] ${
+                    isRowCopied
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                      : 'bg-slate-50 border-slate-200/80 text-slate-500 hover:bg-blue-50 hover:border-blue-200 hover:text-blue-700'
+                  }`}
+                >
+                  {isRowCopied ? (
+                    <Check className="w-4 h-4" />
+                  ) : (
+                    <Copy className="w-4 h-4" />
+                  )}
+                </button>
+              </div>
             </div>
           );
         })}

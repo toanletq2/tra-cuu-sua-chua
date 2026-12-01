@@ -1,11 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, User } from 'firebase/auth';
+import { onAuthStateChanged, signOut, User } from 'firebase/auth';
 import {
   Check,
   Clock,
   Copy,
+  Database,
+  LogOut,
   Phone,
   Search,
+  Settings,
   ShieldCheck,
   X,
 } from 'lucide-react';
@@ -13,6 +16,7 @@ import { AdminDashboard } from './components/AdminDashboard';
 import { AdminLogin } from './components/AdminLogin';
 import { CategoryPriceBlock } from './components/CategoryPriceBlock';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { QuickEditModal } from './components/QuickEditModal';
 import { getCategoryIcon, getCategoryTheme } from './lib/colors';
 import {
   buildLocalFallbackCatalog,
@@ -21,6 +25,9 @@ import {
 import { auth } from './lib/firebase';
 import {
   checkIsAdminUser,
+  quickDeletePriceItem,
+  quickUpdatePriceItem,
+  seedDefaultCatalogToFirestore,
   subscribeCategories,
   subscribePriceItems,
   subscribeStoreSettings,
@@ -72,6 +79,13 @@ function PriceLookupApp() {
   const [activeCategoryId, setActiveCategoryId] = useState<string>('all');
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [copiedCombined, setCopiedCombined] = useState(false);
+
+  // Admin quick inline edit state
+  const [editingTarget, setEditingTarget] = useState<{
+    item: PriceItem;
+    category: Category;
+  } | null>(null);
+  const [seedingFromHome, setSeedingFromHome] = useState(false);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -276,6 +290,67 @@ function PriceLookupApp() {
     }
   };
 
+  const isLoggedInAdmin = Boolean(user && isAuthorizedAdmin);
+
+  const handleAdminSignOut = async () => {
+    setEditingTarget(null);
+    await signOut(auth);
+    showToast('Đã đăng xuất quyền Quản trị');
+  };
+
+  const handleSeedFromHome = async () => {
+    setSeedingFromHome(true);
+    try {
+      await seedDefaultCatalogToFirestore();
+      showToast('Đã lưu bảng giá mẫu lên hệ thống — bạn có thể sửa trực tiếp');
+    } catch {
+      showToast('Không thể khởi tạo dữ liệu mẫu. Vui lòng thử lại.');
+    } finally {
+      setSeedingFromHome(false);
+    }
+  };
+
+  const handleOpenQuickEdit = (item: PriceItem, category: Category) => {
+    if (!isLoggedInAdmin) return;
+    if (!hasFirestoreData) {
+      showToast('Hãy bấm "Khởi tạo DB mẫu" trên thanh Quản trị để bắt đầu sửa trực tiếp');
+      return;
+    }
+    setEditingTarget({ item, category });
+  };
+
+  const handleQuickSave = async (newModelName: string, newPriceRaw: string) => {
+    if (!editingTarget) return;
+    const allCategoryItems = dbItems.filter(
+      (it) => it.categoryId === editingTarget.category.id
+    );
+    await quickUpdatePriceItem({
+      item: editingTarget.item,
+      category: editingTarget.category,
+      allCategoryItems,
+      newModelName,
+      newPriceRaw,
+      currentSettings: dbSettings,
+    });
+    setEditingTarget(null);
+    showToast('Đã cập nhật giá thành công');
+  };
+
+  const handleQuickDelete = async () => {
+    if (!editingTarget) return;
+    const allCategoryItems = dbItems.filter(
+      (it) => it.categoryId === editingTarget.category.id
+    );
+    await quickDeletePriceItem({
+      item: editingTarget.item,
+      category: editingTarget.category,
+      allCategoryItems,
+      currentSettings: dbSettings,
+    });
+    setEditingTarget(null);
+    showToast('Đã xóa dòng giá thành công');
+  };
+
   // --- ADMIN ROUTE ---
   if (routeIsAdmin) {
     if (!authReady || checkingAdmin) {
@@ -402,6 +477,47 @@ function PriceLookupApp() {
       </header>
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 pt-3 pb-10">
+        {/* Slim Admin Notice Bar (Strictly visible ONLY to logged-in authorized Admin) */}
+        {isLoggedInAdmin && (
+          <div className="mb-3 px-3.5 py-2 rounded-[12px] bg-blue-50 border border-blue-200/90 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm">
+            <div className="flex items-center gap-2 text-blue-900 font-semibold min-w-0">
+              <ShieldCheck className="w-4 h-4 text-blue-600 shrink-0" />
+              <span className="truncate">
+                Đang đăng nhập quyền Quản trị — Có thể sửa giá trực tiếp
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {!hasFirestoreData && (
+                <button
+                  type="button"
+                  disabled={seedingFromHome}
+                  onClick={handleSeedFromHome}
+                  className="inline-flex items-center gap-1.5 min-h-[34px] px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold transition-colors whitespace-nowrap"
+                >
+                  <Database className="w-3.5 h-3.5" />
+                  {seedingFromHome ? 'Đang tạo...' : 'Khởi tạo DB mẫu'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => navigateTo(true)}
+                className="inline-flex items-center gap-1.5 min-h-[34px] px-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition-colors whitespace-nowrap"
+              >
+                <Settings className="w-3.5 h-3.5" />
+                Trang Quản trị
+              </button>
+              <button
+                type="button"
+                onClick={handleAdminSignOut}
+                className="inline-flex items-center gap-1.5 min-h-[34px] px-2.5 rounded-lg bg-white border border-blue-200 text-slate-700 hover:bg-rose-50 hover:border-rose-200 hover:text-rose-700 text-xs font-semibold transition-colors whitespace-nowrap"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                Đăng xuất
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Horizontal Category Filter Tabs with fixed Category Icons */}
         <nav
           aria-label="Lọc theo danh mục dịch vụ"
@@ -599,6 +715,8 @@ function PriceLookupApp() {
                 items={items}
                 shopName={activeSettings.shopName}
                 zaloFooter={activeSettings.zaloFooter}
+                isAdmin={isLoggedInAdmin}
+                onQuickEdit={handleOpenQuickEdit}
                 onCopied={showToast}
               />
             ))}
@@ -630,12 +748,23 @@ function PriceLookupApp() {
         </div>
       </footer>
 
-      {/* Copy Feedback Toast */}
+      {/* Admin Inline Quick Edit Modal */}
+      {isLoggedInAdmin && editingTarget && (
+        <QuickEditModal
+          item={editingTarget.item}
+          category={editingTarget.category}
+          onSave={handleQuickSave}
+          onDelete={handleQuickDelete}
+          onClose={() => setEditingTarget(null)}
+        />
+      )}
+
+      {/* Copy / Update Feedback Toast */}
       {toastMessage && (
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl bg-slate-900 text-white text-sm font-medium shadow-lg whitespace-nowrap max-w-[92vw] truncate"
+          className="fixed bottom-5 right-4 sm:right-6 z-50 px-4 py-2.5 rounded-xl bg-slate-900 text-white text-sm font-medium shadow-lg whitespace-nowrap max-w-[92vw] truncate"
         >
           {toastMessage}
         </div>

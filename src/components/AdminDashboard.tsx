@@ -13,6 +13,7 @@ import {
   Save,
   Settings,
   Trash2,
+  Wand2,
   X,
 } from 'lucide-react';
 import {
@@ -36,7 +37,11 @@ import {
   seedDefaultCatalogToFirestore,
   updateCategoryMeta,
 } from '../lib/firestoreService';
-import { parseRawPriceTable, sanitizeUniformText } from '../lib/parser';
+import {
+  normalizeRawPriceTableText,
+  parseRawPriceTable,
+  sanitizeUniformText,
+} from '../lib/parser';
 
 interface AdminDashboardProps {
   user: User;
@@ -57,6 +62,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 }) => {
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>('');
   const [draftText, setDraftText] = useState<string>('');
+  const [autoNormalizeOnSave, setAutoNormalizeOnSave] = useState<boolean>(true);
   const [savingPrices, setSavingPrices] = useState(false);
   const [seeding, setSeeding] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -150,20 +156,48 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   };
 
   const hasUnsavedChanges = selectedCategory ? draftText !== selectedCategory.rawText : false;
-  const parseResult = useMemo(() => parseRawPriceTable(draftText), [draftText]);
+
+  const normalizationPreview = useMemo(
+    () => normalizeRawPriceTableText(draftText),
+    [draftText]
+  );
+
+  // Preview reflects the exact normalized output when autoNormalizeOnSave is enabled
+  const previewSourceText = autoNormalizeOnSave
+    ? normalizationPreview.normalizedText
+    : draftText;
+
+  const parseResult = useMemo(
+    () => parseRawPriceTable(previewSourceText),
+    [previewSourceText]
+  );
+
+  const handleNormalizeNow = () => {
+    if (normalizationPreview.changedLinesCount === 0) {
+      onNotify('Tất cả tên máy và định dạng giá đã chuẩn rồi');
+      return;
+    }
+    setDraftText(normalizationPreview.normalizedText);
+    onNotify(
+      `Đã chuẩn hóa ${normalizationPreview.changedLinesCount} dòng tên máy & định dạng giá`
+    );
+  };
 
   const handleSavePrices = async () => {
     if (!selectedCategory) return;
     setSavingPrices(true);
     setActionError(null);
-    const normalizedRaw = sanitizeUniformText(draftText);
-    if (normalizedRaw !== draftText) {
-      setDraftText(normalizedRaw);
+    const finalText = autoNormalizeOnSave
+      ? normalizationPreview.normalizedText
+      : sanitizeUniformText(draftText);
+
+    if (finalText !== draftText) {
+      setDraftText(finalText);
     }
     try {
       const { savedCount } = await saveCategoryPriceTable(
         selectedCategory.id,
-        normalizedRaw,
+        finalText,
         settings
       );
       onNotify(`Đã lưu & cập nhật ${savedCount} model cho danh mục "${selectedCategory.name}"`);
@@ -716,7 +750,25 @@ Dòng iPhone 12 Series:
                       </h2>
                     </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={handleNormalizeNow}
+                        className={`inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3.5 rounded-xl border text-sm font-semibold transition-colors whitespace-nowrap active:scale-[0.98] ${
+                          normalizationPreview.changedLinesCount > 0
+                            ? 'bg-indigo-50 border-indigo-200 text-indigo-700 hover:bg-indigo-100'
+                            : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        <Wand2 className="w-4 h-4" />
+                        <span>Chuẩn hóa tên máy</span>
+                        {normalizationPreview.changedLinesCount > 0 && (
+                          <span className="px-1.5 py-0.5 rounded-full bg-indigo-600 text-white text-[11px] font-bold tabular-nums leading-none">
+                            {normalizationPreview.changedLinesCount}
+                          </span>
+                        )}
+                      </button>
+
                       {hasUnsavedChanges && (
                         <button
                           type="button"
@@ -739,16 +791,23 @@ Dòng iPhone 12 Series:
                     </div>
                   </div>
 
-                  {/* Format Hint */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 bg-[#F4F6F8] rounded-xl px-3.5 py-2.5 border border-slate-200/70">
-                    <span>
-                      Tự động lọc sạch định dạng khi dán từ Zalo/Ghi chú/Word · Tiêu đề nhóm kết thúc bằng{' '}
-                      <strong>:</strong> · Dòng giá: <strong>• Tên máy: Giá 1 – Giá 2</strong>
-                    </span>
+                  {/* Format Hint & Auto-normalize Toggle */}
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-slate-600 bg-[#F4F6F8] rounded-xl px-3.5 py-2.5 border border-slate-200/70">
+                    <label className="inline-flex items-center gap-2 cursor-pointer select-none font-medium text-slate-700">
+                      <input
+                        type="checkbox"
+                        checked={autoNormalizeOnSave}
+                        onChange={(e) => setAutoNormalizeOnSave(e.target.checked)}
+                        className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                      />
+                      <span>
+                        Tự động chuẩn hóa tên iPhone (vd: <strong className="text-slate-900">12pm → iPhone 12 Pro Max</strong>, giữ nguyên hãng khác)
+                      </span>
+                    </label>
                     <button
                       type="button"
                       onClick={pasteSampleSnippet}
-                      className="text-blue-700 hover:text-blue-800 font-semibold underline underline-offset-2 whitespace-nowrap"
+                      className="text-blue-700 hover:text-blue-800 font-semibold underline underline-offset-2 whitespace-nowrap self-start sm:self-auto"
                     >
                       Chèn đoạn mẫu
                     </button>
@@ -803,6 +862,47 @@ Dòng iPhone 12 Series:
                   </div>
 
                   <div className="p-4 sm:p-5 space-y-4">
+                    {/* Live Normalizer Changes Preview */}
+                    {normalizationPreview.changedLinesCount > 0 && (
+                      <div className="rounded-xl bg-indigo-50/80 border border-indigo-200/90 p-3.5 space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 text-xs font-bold text-indigo-900">
+                            <Wand2 className="w-4 h-4 text-indigo-600 shrink-0" />
+                            <span>
+                              Gợi ý chuẩn hóa {normalizationPreview.changedLinesCount} dòng{' '}
+                              {autoNormalizeOnSave
+                                ? '(sẽ tự áp dụng khi Lưu)'
+                                : '(bấm "Chuẩn hóa tên máy" để áp dụng)'}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={handleNormalizeNow}
+                            className="text-xs font-bold text-indigo-700 hover:text-indigo-900 underline underline-offset-2"
+                          >
+                            Áp dụng ngay vào ô nhập
+                          </button>
+                        </div>
+                        <ul className="space-y-1 text-xs text-indigo-900/90">
+                          {normalizationPreview.changes.slice(0, 6).map((ch) => (
+                            <li key={ch.lineNumber} className="tabular-nums truncate">
+                              <span className="text-indigo-500 font-semibold">
+                                Dòng {ch.lineNumber}:
+                              </span>{' '}
+                              <span className="line-through opacity-70">{ch.before}</span>{' '}
+                              <span aria-hidden="true">→</span>{' '}
+                              <strong className="text-indigo-950">{ch.after}</strong>
+                            </li>
+                          ))}
+                          {normalizationPreview.changes.length > 6 && (
+                            <li className="text-indigo-700">
+                              ...và {normalizationPreview.changes.length - 6} dòng khác.
+                            </li>
+                          )}
+                        </ul>
+                      </div>
+                    )}
+
                     {/* Skipped lines warning */}
                     {parseResult.skipped.length > 0 && (
                       <div className="rounded-xl bg-amber-50 border border-amber-200 p-3.5 space-y-2">

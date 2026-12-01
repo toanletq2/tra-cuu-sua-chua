@@ -27,7 +27,15 @@ import {
   handleFirestoreError,
   OperationType,
 } from './firebase';
-import { createSafeSlugId, parseRawPriceTable } from './parser';
+import {
+  createSafeSlugId,
+  normalizePricePortion,
+  parseRawPriceTable,
+  sanitizeUniformText,
+  splitPriceTiers,
+  syncRawTextOnItemDelete,
+  syncRawTextOnItemUpdate,
+} from './parser';
 
 function toDateOrNull(value: unknown): Date | null {
   if (value instanceof Timestamp) {
@@ -501,3 +509,113 @@ export async function seedDefaultCatalogToFirestore(): Promise<void> {
     handleFirestoreError(error, OperationType.WRITE, 'categories');
   }
 }
+
+/**
+ * Quick Inline Edit (Admin):
+ * Atomically updates priceItems/{itemId}, synchronizes the corresponding line back into
+ * categories/{categoryId}.rawText (2-way sync), and updates settings/store.updatedAt.
+ */
+export async function quickUpdatePriceItem(params: {
+  item: PriceItem;
+  category: Category;
+  allCategoryItems: PriceItem[];
+  newModelName: string;
+  newPriceRaw: string;
+  currentSettings: StoreSettings | null;
+}): Promise<void> {
+  const uid = requireAdminUid();
+  const { item, category, allCategoryItems, currentSettings } = params;
+
+  const cleanModel = sanitizeUniformText(params.newModelName)
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, VALIDATION_LIMITS.MODEL_NAME_MAX);
+  const cleanPriceRaw = normalizePricePortion(params.newPriceRaw).slice(
+    0,
+    VALIDATION_LIMITS.PRICE_RAW_MAX
+  );
+  const cleanPrices = splitPriceTiers(cleanPriceRaw);
+
+  if (!cleanModel) {
+    throw new Error('Tên model không được để trống.');
+  }
+  if (!cleanPriceRaw || cleanPrices.length === 0) {
+    throw new Error('Mức giá không được để trống.');
+  }
+
+  const updatedCategoryItems = allCategoryItems.map((it) =>
+    it.id === item.id
+      ? { ...it, modelName: cleanModel, priceRaw: cleanPriceRaw, prices: cleanPrices }
+      : it
+  );
+
+  const nextRawText = syncRawTextOnItemUpdate(
+    category.rawText,
+    item,
+    cleanModel,
+    cleanPriceRaw,
+    updatedCategoryItems
+  );
+
+  const path = `priceItems/${item.id}`;
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'priceItems', item.id), {
+      modelName: cleanModel,
+      priceRaw: cleanPriceRaw,
+      prices: cleanPrices,
+      updatedAt: serverTimestamp(),
+      updatedBy: uid,
+    });
+    batch.update(doc(db, 'categories', category.id), {
+      rawText: nextRawText,
+      updatedAt: serverTimestamp(),
+      updatedBy: uid,
+    });
+    await batch.commit();
+
+    await touchStoreLastUpdated(uid, currentSettings);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+/**
+ * Quick Inline Delete (Admin):
+ * Atomically deletes priceItems/{itemId}, removes the corresponding line from
+ * categories/{categoryId}.rawText, updates itemCount, and touches settings/store.updatedAt.
+ */
+export async function quickDeletePriceItem(params: {
+  item: PriceItem;
+  category: Category;
+  allCategoryItems: PriceItem[];
+  currentSettings: StoreSettings | null;
+}): Promise<void> {
+  const uid = requireAdminUid();
+  const { item, category, allCategoryItems, currentSettings } = params;
+
+  const remainingItems = allCategoryItems.filter((it) => it.id !== item.id);
+  const nextRawText = syncRawTextOnItemDelete(
+    category.rawText,
+    item,
+    remainingItems
+  );
+
+  const path = `priceItems/${item.id}`;
+  try {
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'priceItems', item.id));
+    batch.update(doc(db, 'categories', category.id), {
+      rawText: nextRawText,
+      itemCount: remainingItems.length,
+      updatedAt: serverTimestamp(),
+      updatedBy: uid,
+    });
+    await batch.commit();
+
+    await touchStoreLastUpdated(uid, currentSettings);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
