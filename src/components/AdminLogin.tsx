@@ -104,7 +104,7 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col">
+    <div className="min-h-screen bg-[#F4F6F8] flex flex-col">
       <header className="bg-white border-b border-slate-200 px-4 sm:px-6 h-14 flex items-center justify-between">
         <button
           type="button"
@@ -175,7 +175,7 @@ export const AdminLogin: React.FC<AdminLoginProps> = ({
                     {showEmailSetupTip && (
                       <p className="text-xs text-rose-700 leading-relaxed">
                         Cách bật Email/Mật khẩu: mở Firebase Console (project{' '}
-                        <span className="font-mono font-semibold">{FIREBASE_PROJECT_ID}</span>) →{' '}
+                        <span className="font-semibold">{FIREBASE_PROJECT_ID}</span>) →{' '}
                         Authentication → Sign-in method → bật Email/Password và tạo tài khoản Admin tại tab Users.
                       </p>
                     )}

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { signOut, User } from 'firebase/auth';
 import {
   AlertTriangle,
@@ -22,7 +22,11 @@ import {
   StoreSettings,
   VALIDATION_LIMITS,
 } from '../types';
-import { CATEGORY_COLOR_MAP, getCategoryTheme } from '../lib/colors';
+import {
+  CATEGORY_COLOR_MAP,
+  getCategoryIcon,
+  getCategoryTheme,
+} from '../lib/colors';
 import { auth } from '../lib/firebase';
 import {
   createCategory,
@@ -55,6 +59,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [draftText, setDraftText] = useState<string>('');
   const [savingPrices, setSavingPrices] = useState(false);
   const [seeding, setSeeding] = useState(false);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   // Store settings form
   const [showStoreSettings, setShowStoreSettings] = useState(false);
@@ -85,7 +90,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   }, [settings]);
 
-  // Select first category automatically when categories load
   useEffect(() => {
     if (categories.length === 0) {
       setSelectedCategoryId('');
@@ -112,8 +116,43 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setConfirmDeleteId(null);
   };
 
-  const hasUnsavedChanges = selectedCategory ? draftText !== selectedCategory.rawText : false;
+  /**
+   * Plain-text paste sanitizer:
+   * Strictly reads text/plain from clipboard, removes rich HTML/font/color styles
+   * and invisible zero-width or non-breaking space artifacts from Zalo, Notes, or Word.
+   */
+  const handlePlainTextPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    e.preventDefault();
+    const rawClipboard = e.clipboardData.getData('text/plain');
+    if (!rawClipboard) return;
 
+    const cleanPlainText = rawClipboard
+      .replace(/\r\n?/g, '\n')
+      .replace(/[\u200B-\u200D\uFEFF]/g, '')
+      .replace(/\u00A0/g, ' ');
+
+    const el = e.currentTarget;
+    const start = el.selectionStart ?? draftText.length;
+    const end = el.selectionEnd ?? draftText.length;
+
+    const nextValue = (
+      draftText.slice(0, start) +
+      cleanPlainText +
+      draftText.slice(end)
+    ).slice(0, VALIDATION_LIMITS.CATEGORY_RAW_TEXT_MAX);
+
+    setDraftText(nextValue);
+
+    const nextCaret = Math.min(start + cleanPlainText.length, nextValue.length);
+    window.requestAnimationFrame(() => {
+      if (textareaRef.current) {
+        textareaRef.current.selectionStart = nextCaret;
+        textareaRef.current.selectionEnd = nextCaret;
+      }
+    });
+  };
+
+  const hasUnsavedChanges = selectedCategory ? draftText !== selectedCategory.rawText : false;
   const parseResult = useMemo(() => parseRawPriceTable(draftText), [draftText]);
 
   const handleSavePrices = async () => {
@@ -255,8 +294,15 @@ Dòng iPhone 12 Series:
     setDraftText((prev) => (prev.trim() ? `${prev.trim()}\n\n${sample}` : sample));
   };
 
+  const selectedTheme = selectedCategory
+    ? getCategoryTheme(selectedCategory.color)
+    : null;
+  const SelectedIcon = selectedCategory
+    ? getCategoryIcon(selectedCategory.name)
+    : null;
+
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col">
+    <div className="min-h-screen bg-[#F4F6F8] flex flex-col">
       {/* Compact Sticky Admin Header */}
       <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
@@ -307,7 +353,7 @@ Dòng iPhone 12 Series:
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-5 sm:py-6 space-y-5">
         {actionError && (
-          <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-sm flex items-start justify-between gap-3">
+          <div className="p-4 rounded-[12px] bg-rose-50 border border-rose-200 text-rose-800 text-sm flex items-start justify-between gap-3">
             <div className="flex items-start gap-2.5">
               <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
               <span>{actionError}</span>
@@ -325,7 +371,7 @@ Dòng iPhone 12 Series:
 
         {/* Store Settings Panel */}
         {showStoreSettings && (
-          <section className="bg-white rounded-2xl border border-slate-200 p-5">
+          <section className="bg-white rounded-[12px] border border-slate-200 p-5">
             <div className="flex items-center justify-between mb-4">
               <div>
                 <h2 className="text-base font-bold text-slate-900">Thông tin cửa hàng</h2>
@@ -366,7 +412,7 @@ Dòng iPhone 12 Series:
                   value={hotlineInput}
                   onChange={(e) => setHotlineInput(e.target.value)}
                   placeholder="VD: 0909 123 456"
-                  className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 text-sm tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
               </div>
               <div>
@@ -398,7 +444,7 @@ Dòng iPhone 12 Series:
 
         {/* First-time Database Seed Banner */}
         {!hasFirestoreData && (
-          <section className="bg-blue-50/70 rounded-2xl border border-blue-200 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <section className="bg-blue-50/70 rounded-[12px] border border-blue-200 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div>
               <h2 className="text-base font-bold text-slate-900">
                 Cơ sở dữ liệu chưa có bảng giá nào
@@ -419,9 +465,9 @@ Dòng iPhone 12 Series:
           </section>
         )}
 
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
           {/* LEFT COLUMN: Category Management */}
-          <aside className="lg:col-span-4 bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 space-y-4">
+          <aside className="lg:col-span-4 bg-white rounded-[12px] border border-slate-200 p-4 sm:p-5 space-y-4">
             <div className="flex items-center justify-between gap-2">
               <div>
                 <h2 className="text-base font-bold text-slate-900">Danh mục dịch vụ</h2>
@@ -443,7 +489,7 @@ Dòng iPhone 12 Series:
             {showAddCategory && (
               <form
                 onSubmit={handleSubmitCategory}
-                className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3.5"
+                className="p-4 rounded-xl bg-[#F4F6F8] border border-slate-200 space-y-3.5"
               >
                 <div className="flex items-center justify-between">
                   <span className="text-sm font-bold text-slate-900">
@@ -478,7 +524,7 @@ Dòng iPhone 12 Series:
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                    Màu nhãn phân biệt
+                    Màu nhận diện khối giá
                   </label>
                   <div className="flex flex-wrap gap-2">
                     {CATEGORY_COLORS.map((colorKey) => {
@@ -513,7 +559,7 @@ Dòng iPhone 12 Series:
                     max={999}
                     value={catOrderInput}
                     onChange={(e) => setCatOrderInput(Number(e.target.value) || 0)}
-                    className="w-28 min-h-[40px] px-3 rounded-lg border border-slate-300 bg-white text-sm font-mono tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    className="w-28 min-h-[40px] px-3 rounded-lg border border-slate-300 bg-white text-sm tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
                   />
                 </div>
 
@@ -546,37 +592,40 @@ Dòng iPhone 12 Series:
                 Chưa có danh mục nào. Hãy bấm <strong>Thêm mới</strong> hoặc khởi tạo bảng giá mẫu ở trên.
               </div>
             ) : (
-              <div className="space-y-1.5">
+              <div className="space-y-2">
                 {categories.map((cat) => {
                   const theme = getCategoryTheme(cat.color);
+                  const CatIcon = getCategoryIcon(cat.name);
                   const isSelected = cat.id === selectedCategoryId;
                   const isConfirmingDelete = confirmDeleteId === cat.id;
 
                   return (
                     <div
                       key={cat.id}
-                      className={`rounded-xl border transition-colors ${
+                      className={`rounded-xl border border-l-4 ${theme.borderLeft} transition-colors ${
                         isSelected
-                          ? 'bg-blue-50/60 border-blue-300'
-                          : 'bg-white border-slate-200/80 hover:border-slate-300'
+                          ? 'bg-blue-50/55 border-blue-300'
+                          : 'bg-white border-slate-200/85 hover:border-slate-300'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2 p-2.5">
                         <button
                           type="button"
                           onClick={() => handleSelectCategory(cat)}
-                          className="flex-1 flex items-center gap-3 min-h-[40px] text-left min-w-0"
+                          className="flex-1 flex items-center gap-2.5 min-h-[40px] text-left min-w-0"
                         >
                           <span
-                            className={`w-3 h-3 rounded-xs shrink-0 ${theme.swatch}`}
+                            className={`w-8 h-8 rounded-lg ${theme.iconBg} ${theme.iconText} flex items-center justify-center shrink-0`}
                             aria-hidden="true"
-                          />
+                          >
+                            <CatIcon className="w-4 h-4" />
+                          </span>
                           <div className="min-w-0">
                             <div className="text-sm font-bold text-slate-900 truncate">
                               {cat.name}
                             </div>
-                            <div className="text-xs text-slate-500 font-mono tabular-nums">
-                              {cat.itemCount} model
+                            <div className="text-xs text-slate-500 tabular-nums">
+                              {cat.itemCount} dòng máy
                             </div>
                           </div>
                         </button>
@@ -635,9 +684,9 @@ Dòng iPhone 12 Series:
           </aside>
 
           {/* RIGHT COLUMN: Smart Text Price Editor & Live Preview */}
-          <section className="lg:col-span-8 space-y-5">
-            {!selectedCategory ? (
-              <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center">
+          <section className="lg:col-span-8 space-y-4">
+            {!selectedCategory || !selectedTheme || !SelectedIcon ? (
+              <div className="bg-white rounded-[12px] border border-slate-200 p-8 text-center">
                 <p className="text-sm text-slate-600">
                   Hãy chọn hoặc tạo một danh mục dịch vụ bên trái để dán và cập nhật bảng giá.
                 </p>
@@ -645,20 +694,14 @@ Dòng iPhone 12 Series:
             ) : (
               <>
                 {/* Editor Card */}
-                <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-6 space-y-4">
+                <div className="bg-white rounded-[12px] border border-slate-200 p-4 sm:p-6 space-y-4">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div>
                       <div className="flex items-center gap-2">
                         <span
-                          className={`inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-xs font-semibold ${
-                            getCategoryTheme(selectedCategory.color).badgeBg
-                          } ${getCategoryTheme(selectedCategory.color).badgeText}`}
+                          className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-0.5 text-xs font-bold ${selectedTheme.badgeBg} ${selectedTheme.badgeText}`}
                         >
-                          <span
-                            className={`w-1.5 h-1.5 rounded-xs ${
-                              getCategoryTheme(selectedCategory.color).swatch
-                            }`}
-                          />
+                          <SelectedIcon className="w-3.5 h-3.5" />
                           {selectedCategory.name}
                         </span>
                         {hasUnsavedChanges && (
@@ -696,10 +739,10 @@ Dòng iPhone 12 Series:
                   </div>
 
                   {/* Format Hint */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 bg-slate-50 rounded-xl px-3.5 py-2.5 border border-slate-200/70">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 bg-[#F4F6F8] rounded-xl px-3.5 py-2.5 border border-slate-200/70">
                     <span>
-                      Định dạng: Tiêu đề nhóm kết thúc bằng <strong className="font-mono">:</strong> · Dòng giá dạng{' '}
-                      <strong className="font-mono">• Tên máy: Giá 1 – Giá 2</strong>
+                      Tự động lọc sạch định dạng khi dán từ Zalo/Ghi chú/Word · Tiêu đề nhóm kết thúc bằng{' '}
+                      <strong>:</strong> · Dòng giá: <strong>• Tên máy: Giá 1 – Giá 2</strong>
                     </span>
                     <button
                       type="button"
@@ -710,18 +753,20 @@ Dòng iPhone 12 Series:
                     </button>
                   </div>
 
-                  {/* Large Raw Textarea */}
+                  {/* Large Raw Textarea with onPaste plain-text sanitizer */}
                   <div>
                     <textarea
+                      ref={textareaRef}
                       value={draftText}
                       onChange={(e) => setDraftText(e.target.value)}
+                      onPaste={handlePlainTextPaste}
                       maxLength={VALIDATION_LIMITS.CATEGORY_RAW_TEXT_MAX}
                       rows={13}
                       spellCheck={false}
                       placeholder={`Dòng iPhone 6 / 7 / 8:\n• iPhone 6 / 6s: 370k – 530k\n• iPhone 6 Plus: 450k – 850k\n\nDòng iPhone 12 Series:\n• iPhone 12 / 12 Pro: 850k – 1.400k – 1.550k – 2.500k\n• iPhone 12 Pro Max: 950k – 1.650k – 2.100k – 3.900k`}
-                      className="w-full rounded-xl border border-slate-300 bg-white p-4 font-mono text-sm leading-relaxed text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                      className="w-full rounded-xl border border-slate-300 bg-white p-4 text-sm leading-relaxed tabular-nums text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
                     />
-                    <div className="mt-1.5 flex items-center justify-between text-xs text-slate-500 font-mono tabular-nums">
+                    <div className="mt-1.5 flex items-center justify-between text-xs text-slate-500 tabular-nums">
                       <span>
                         Nhận diện: <strong className="text-slate-900">{parseResult.items.length}</strong> model
                         {parseResult.groups.length > 0 && ` · ${parseResult.groups.length} nhóm`}
@@ -734,79 +779,89 @@ Dòng iPhone 12 Series:
                   </div>
                 </div>
 
-                {/* Live Smart Parser Preview Panel */}
-                <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-6 space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
-                    <div className="flex items-center gap-2">
-                      <Eye className="w-4 h-4 text-blue-600" />
-                      <h3 className="text-base font-bold text-slate-900">
-                        Xem trước (Preview)
+                {/* Live Smart Parser Preview Panel (mirrors the homepage CategoryPriceBlock style) */}
+                <div
+                  className={`bg-white rounded-[12px] border border-slate-200 border-l-4 ${selectedTheme.borderLeft} overflow-hidden`}
+                >
+                  <div
+                    className={`px-4 py-3 ${selectedTheme.headerBg} border-b ${selectedTheme.headerBorder} flex flex-wrap items-center justify-between gap-2`}
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <span
+                        className={`w-7 h-7 rounded-lg ${selectedTheme.iconBg} ${selectedTheme.iconText} flex items-center justify-center shrink-0`}
+                      >
+                        <Eye className="w-4 h-4" />
+                      </span>
+                      <h3 className={`text-sm sm:text-base font-extrabold ${selectedTheme.headerText}`}>
+                        Xem trước: {selectedCategory.name}
                       </h3>
                     </div>
-                    <div className="text-sm font-semibold text-blue-700 font-mono tabular-nums">
+                    <div className={`text-xs sm:text-sm font-bold tabular-nums ${selectedTheme.headerText}`}>
                       Đã nhận diện {parseResult.items.length} model máy
                     </div>
                   </div>
 
-                  {/* Skipped lines warning */}
-                  {parseResult.skipped.length > 0 && (
-                    <div className="rounded-xl bg-amber-50 border border-amber-200 p-3.5 space-y-2">
-                      <div className="flex items-center gap-2 text-xs font-bold text-amber-900">
-                        <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-                        Bỏ qua {parseResult.skipped.length} dòng chưa đúng định dạng:
+                  <div className="p-4 sm:p-5 space-y-4">
+                    {/* Skipped lines warning */}
+                    {parseResult.skipped.length > 0 && (
+                      <div className="rounded-xl bg-amber-50 border border-amber-200 p-3.5 space-y-2">
+                        <div className="flex items-center gap-2 text-xs font-bold text-amber-900">
+                          <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                          Bỏ qua {parseResult.skipped.length} dòng chưa đúng định dạng:
+                        </div>
+                        <ul className="space-y-1 text-xs text-amber-800">
+                          {parseResult.skipped.slice(0, 8).map((skip) => (
+                            <li key={skip.lineNumber} className="tabular-nums">
+                              <strong>Dòng {skip.lineNumber}:</strong> "{skip.content}" —{' '}
+                              <span>{skip.reason}</span>
+                            </li>
+                          ))}
+                          {parseResult.skipped.length > 8 && (
+                            <li className="text-amber-700">
+                              ...và {parseResult.skipped.length - 8} dòng khác.
+                            </li>
+                          )}
+                        </ul>
                       </div>
-                      <ul className="space-y-1 text-xs text-amber-800">
-                        {parseResult.skipped.slice(0, 8).map((skip) => (
-                          <li key={skip.lineNumber} className="font-mono">
-                            Dòng {skip.lineNumber}: "{skip.content}" —{' '}
-                            <span className="font-sans">{skip.reason}</span>
-                          </li>
-                        ))}
-                        {parseResult.skipped.length > 8 && (
-                          <li className="font-sans text-amber-700">
-                            ...và {parseResult.skipped.length - 8} dòng khác.
-                          </li>
-                        )}
-                      </ul>
-                    </div>
-                  )}
+                    )}
 
-                  {parseResult.items.length === 0 ? (
-                    <div className="py-8 text-center text-sm text-slate-500">
-                      Chưa nhận diện được dòng giá nào. Hãy dán danh sách theo định dạng{' '}
-                      <span className="font-mono text-slate-700">Tên máy: Giá 1 – Giá 2</span> ở ô trên.
-                    </div>
-                  ) : (
-                    <div className="max-h-[420px] overflow-y-auto divide-y divide-slate-100 pr-1">
-                      {parseResult.items.map((row, idx) => (
-                        <div
-                          key={`${row.lineNumber}-${idx}`}
-                          className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
-                        >
-                          <div className="min-w-0">
-                            {row.groupName && (
-                              <div className="text-[11px] font-medium text-slate-400 truncate">
-                                {row.groupName}
+                    {parseResult.items.length === 0 ? (
+                      <div className="py-8 text-center text-sm text-slate-500">
+                        Chưa nhận diện được dòng giá nào. Hãy dán danh sách theo định dạng{' '}
+                        <strong className="text-slate-700">Tên máy: Giá 1 – Giá 2</strong> ở ô trên.
+                      </div>
+                    ) : (
+                      <div className="max-h-[420px] overflow-y-auto divide-y divide-gray-100 -mx-1 px-1">
+                        {parseResult.items.map((row, idx) => (
+                          <div
+                            key={`${row.lineNumber}-${idx}`}
+                            className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0">
+                              {row.groupName && (
+                                <div className="text-[11px] font-semibold text-slate-400 truncate">
+                                  {row.groupName}
+                                </div>
+                              )}
+                              <div className="text-sm font-bold text-slate-900">
+                                {row.modelName}
                               </div>
-                            )}
-                            <div className="text-sm font-bold text-slate-900">
-                              {row.modelName}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                              {row.prices.map((price, pIdx) => (
+                                <span
+                                  key={`${price}-${pIdx}`}
+                                  className={`px-2.5 py-0.5 rounded-full border text-xs font-bold tabular-nums ${selectedTheme.priceTagBg} ${selectedTheme.priceTagBorder} ${selectedTheme.priceTagText}`}
+                                >
+                                  {price}
+                                </span>
+                              ))}
                             </div>
                           </div>
-                          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                            {row.prices.map((price, pIdx) => (
-                              <span
-                                key={`${price}-${pIdx}`}
-                                className="px-2.5 py-1 rounded-md bg-slate-50 border border-slate-200/80 font-mono tabular-nums text-xs font-bold text-blue-700"
-                              >
-                                {price}
-                              </span>
-                            ))}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </div>
               </>
             )}

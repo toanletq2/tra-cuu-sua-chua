@@ -11,9 +11,9 @@ import {
 } from 'lucide-react';
 import { AdminDashboard } from './components/AdminDashboard';
 import { AdminLogin } from './components/AdminLogin';
+import { CategoryPriceBlock } from './components/CategoryPriceBlock';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { PriceCard } from './components/PriceCard';
-import { getCategoryTheme } from './lib/colors';
+import { getCategoryIcon, getCategoryTheme } from './lib/colors';
 import {
   buildLocalFallbackCatalog,
   DEFAULT_STORE_SETTINGS,
@@ -72,7 +72,6 @@ function PriceLookupApp() {
   const searchInputRef = useRef<HTMLInputElement>(null);
   const toastTimerRef = useRef<number | null>(null);
 
-  // Throw fatal Firestore subscription error into ErrorBoundary
   if (catalogError) {
     throw catalogError;
   }
@@ -189,7 +188,6 @@ function PriceLookupApp() {
     : fallbackCatalog.categories;
   const activeItems = hasFirestoreData ? dbItems : fallbackCatalog.items;
 
-  // Keep page title synced with custom shop name
   useEffect(() => {
     document.title = `Bảng Giá Sửa Chữa · ${activeSettings.shopName}`;
   }, [activeSettings.shopName]);
@@ -202,7 +200,6 @@ function PriceLookupApp() {
     return map;
   }, [activeCategories]);
 
-  // Reset active category if it was deleted
   useEffect(() => {
     if (activeCategoryId !== 'all' && !categoriesMap.has(activeCategoryId)) {
       setActiveCategoryId('all');
@@ -215,7 +212,27 @@ function PriceLookupApp() {
     [activeItems, categoriesMap, searchQuery, activeCategoryId]
   );
 
-  // Count matched items per category for the current search query (helps staff see which services match a model!)
+  // Group matched items by Category so each service appears in its own distinct colored Card block
+  const groupedCategoryBlocks = useMemo(() => {
+    const groups = new Map<string, { category: Category; items: PriceItem[] }>();
+    for (const entry of searchResults) {
+      const existing = groups.get(entry.category.id);
+      if (existing) {
+        existing.items.push(entry.item);
+      } else {
+        groups.set(entry.category.id, {
+          category: entry.category,
+          items: [entry.item],
+        });
+      }
+    }
+    return Array.from(groups.values()).sort(
+      (a, b) =>
+        a.category.sortOrder - b.category.sortOrder ||
+        a.category.name.localeCompare(b.category.name, 'vi')
+    );
+  }, [searchResults]);
+
   const matchCountByCategory = useMemo(() => {
     const allMatches = searchPriceItems(activeItems, categoriesMap, searchQuery, 'all');
     const counts = new Map<string, number>();
@@ -226,7 +243,6 @@ function PriceLookupApp() {
     return counts;
   }, [activeItems, categoriesMap, searchQuery]);
 
-  // Latest updated timestamp across settings and categories
   const latestUpdatedAt = useMemo(() => {
     const dates: number[] = [];
     if (activeSettings.updatedAt) dates.push(activeSettings.updatedAt.getTime());
@@ -260,7 +276,7 @@ function PriceLookupApp() {
   if (routeIsAdmin) {
     if (!authReady || checkingAdmin) {
       return (
-        <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4">
+        <div className="min-h-screen bg-[#F4F6F8] flex items-center justify-center p-4">
           <div className="text-sm font-semibold text-slate-600">
             Đang kiểm tra phiên quản trị...
           </div>
@@ -307,8 +323,8 @@ function PriceLookupApp() {
   const isSearching = searchQuery.trim().length > 0;
 
   return (
-    <div className="min-h-screen bg-slate-50 flex flex-col">
-      {/* Compact Sticky Header + Live Search (stays < 15% of mobile viewport height) */}
+    <div className="min-h-screen bg-[#F4F6F8] flex flex-col">
+      {/* Compact Sticky Header + Live Search */}
       <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200/90">
         <div className="max-w-7xl mx-auto px-4 sm:px-6">
           {/* Top Bar Row */}
@@ -329,7 +345,7 @@ function PriceLookupApp() {
               {activeSettings.hotline && (
                 <a
                   href={`tel:${activeSettings.hotline.replace(/\s+/g, '')}`}
-                  className="hidden sm:inline-flex items-center gap-1.5 text-sm font-semibold text-slate-600 hover:text-blue-700 transition-colors whitespace-nowrap shrink-0 font-mono tabular-nums"
+                  className="hidden sm:inline-flex items-center gap-1.5 text-sm font-semibold text-slate-600 hover:text-blue-700 transition-colors whitespace-nowrap shrink-0 tabular-nums"
                 >
                   <Phone className="w-3.5 h-3.5 text-blue-600" />
                   {activeSettings.hotline}
@@ -361,7 +377,7 @@ function PriceLookupApp() {
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Tìm nhanh tên máy... VD: 12 pm, 6s, 11 pro, pin"
                 aria-label="Tìm kiếm giá sửa chữa điện thoại"
-                className="w-full min-h-[46px] pl-11 pr-11 rounded-xl border border-slate-300 bg-slate-50/70 focus:bg-white text-base font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-colors"
+                className="w-full min-h-[46px] pl-11 pr-11 rounded-xl border border-slate-300 bg-[#F4F6F8]/80 focus:bg-white text-base font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-colors"
               />
               {searchQuery && (
                 <button
@@ -382,7 +398,7 @@ function PriceLookupApp() {
       </header>
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 pt-3 pb-10">
-        {/* Horizontal Category Filter Tabs */}
+        {/* Horizontal Category Filter Tabs with fixed Category Icons */}
         <nav
           aria-label="Lọc theo danh mục dịch vụ"
           className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-3 -mx-4 px-4 sm:mx-0 sm:px-0"
@@ -398,7 +414,7 @@ function PriceLookupApp() {
           >
             <span>Tất cả</span>
             <span
-              className={`text-xs font-mono tabular-nums ${
+              className={`text-xs tabular-nums ${
                 activeCategoryId === 'all' ? 'text-blue-100' : 'text-slate-400'
               }`}
             >
@@ -409,6 +425,7 @@ function PriceLookupApp() {
           {activeCategories.map((cat) => {
             const isActive = activeCategoryId === cat.id;
             const theme = getCategoryTheme(cat.color);
+            const Icon = getCategoryIcon(cat.name);
             const count = matchCountByCategory.get(cat.id) ?? 0;
 
             return (
@@ -416,21 +433,21 @@ function PriceLookupApp() {
                 key={cat.id}
                 type="button"
                 onClick={() => setActiveCategoryId(cat.id)}
-                className={`inline-flex items-center gap-2 min-h-[42px] px-3.5 rounded-xl text-sm font-semibold transition-colors whitespace-nowrap shrink-0 active:scale-[0.98] ${
+                className={`inline-flex items-center gap-1.5 min-h-[42px] px-3.5 rounded-xl text-sm font-semibold transition-colors whitespace-nowrap shrink-0 active:scale-[0.98] ${
                   isActive
                     ? `${theme.tabActiveBg} ${theme.tabActiveText} shadow-xs`
                     : 'bg-white border border-slate-200 text-slate-700 hover:border-slate-300'
                 }`}
               >
-                {!isActive && (
-                  <span
-                    className={`w-2 h-2 rounded-xs shrink-0 ${theme.swatch}`}
-                    aria-hidden="true"
-                  />
-                )}
+                <Icon
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    isActive ? 'text-white' : theme.badgeText
+                  }`}
+                  aria-hidden="true"
+                />
                 <span>{cat.name}</span>
                 <span
-                  className={`text-xs font-mono tabular-nums ${
+                  className={`text-xs tabular-nums ${
                     isActive ? 'text-white/80' : 'text-slate-400'
                   }`}
                 >
@@ -441,15 +458,19 @@ function PriceLookupApp() {
           })}
         </nav>
 
-        {/* Results Meta Bar & Quick Combined Quote Copy */}
+        {/* Results Summary & Quick Combined Quote Copy */}
         <div className="flex flex-wrap items-center justify-between gap-2 py-2 mb-2">
           <div className="text-xs sm:text-sm text-slate-600 flex items-center flex-wrap gap-x-2 gap-y-1">
             <span>
               Hiển thị{' '}
-              <strong className="text-slate-900 font-mono tabular-nums">
+              <strong className="text-slate-900 tabular-nums">
                 {searchResults.length}
               </strong>{' '}
-              dịch vụ
+              mục giá trong{' '}
+              <strong className="text-slate-900 tabular-nums">
+                {groupedCategoryBlocks.length}
+              </strong>{' '}
+              danh mục
             </span>
             {isSearching && (
               <>
@@ -494,27 +515,36 @@ function PriceLookupApp() {
 
         {/* Loading State */}
         {loadingCatalog ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5 sm:gap-4">
-            {Array.from({ length: 6 }).map((_, i) => (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {Array.from({ length: 4 }).map((_, i) => (
               <div
                 key={i}
-                className="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-3 animate-pulse"
+                className="bg-white rounded-[12px] border border-slate-200/85 border-l-4 border-l-slate-300 overflow-hidden animate-pulse"
               >
-                <div className="flex justify-between">
-                  <div className="h-5 w-20 bg-slate-100 rounded-md" />
-                  <div className="h-7 w-24 bg-slate-100 rounded-lg" />
+                <div className="px-4 py-3 bg-slate-50 border-b border-slate-100 flex items-center gap-2.5">
+                  <div className="w-8 h-8 rounded-lg bg-slate-200" />
+                  <div className="h-5 w-28 bg-slate-200 rounded-md" />
                 </div>
-                <div className="h-6 w-3/4 bg-slate-100 rounded-md" />
-                <div className="pt-2.5 border-t border-slate-100 flex gap-2">
-                  <div className="h-8 w-20 bg-slate-100 rounded-lg" />
-                  <div className="h-8 w-24 bg-slate-100 rounded-lg" />
+                <div className="divide-y divide-gray-100">
+                  {Array.from({ length: 3 }).map((__, r) => (
+                    <div key={r} className="px-4 py-3 flex items-center justify-between gap-3">
+                      <div className="space-y-2 flex-1">
+                        <div className="h-4 w-2/3 bg-slate-100 rounded" />
+                        <div className="flex gap-1.5">
+                          <div className="h-6 w-16 bg-slate-100 rounded-full" />
+                          <div className="h-6 w-20 bg-slate-100 rounded-full" />
+                        </div>
+                      </div>
+                      <div className="w-9 h-9 bg-slate-100 rounded-lg shrink-0" />
+                    </div>
+                  ))}
                 </div>
               </div>
             ))}
           </div>
-        ) : searchResults.length === 0 ? (
+        ) : groupedCategoryBlocks.length === 0 ? (
           /* Empty State */
-          <div className="bg-white rounded-2xl border border-slate-200 p-8 sm:p-10 text-center max-w-lg mx-auto mt-6">
+          <div className="bg-white rounded-[12px] border border-slate-200 p-8 sm:p-10 text-center max-w-lg mx-auto mt-6">
             <div className="w-12 h-12 rounded-xl bg-slate-100 text-slate-400 flex items-center justify-center mx-auto mb-3">
               <Search className="w-6 h-6" />
             </div>
@@ -552,13 +582,17 @@ function PriceLookupApp() {
             </div>
           </div>
         ) : (
-          /* Price Cards Grid */
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5 sm:gap-4">
-            {searchResults.map(({ item, category }) => (
-              <PriceCard
-                key={item.id}
-                item={item}
+          /* Grouped Category Blocks Grid (16px gap-4 between cards) */
+          <div
+            className={`grid grid-cols-1 gap-4 items-start ${
+              groupedCategoryBlocks.length > 1 ? 'lg:grid-cols-2' : ''
+            }`}
+          >
+            {groupedCategoryBlocks.map(({ category, items }) => (
+              <CategoryPriceBlock
+                key={category.id}
                 category={category}
+                items={items}
                 shopName={activeSettings.shopName}
                 zaloFooter={activeSettings.zaloFooter}
                 onCopied={showToast}
@@ -575,7 +609,7 @@ function PriceLookupApp() {
             <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0" aria-hidden="true" />
             <span>
               Cập nhật bảng giá gần nhất:{' '}
-              <strong className="text-slate-700 font-mono tabular-nums">
+              <strong className="text-slate-700 tabular-nums">
                 {formatVietnameseDateTime(latestUpdatedAt)}
               </strong>
             </span>
@@ -585,7 +619,7 @@ function PriceLookupApp() {
             {activeSettings.hotline && (
               <>
                 <span aria-hidden="true">·</span>
-                <span className="font-mono tabular-nums">{activeSettings.hotline}</span>
+                <span className="tabular-nums">{activeSettings.hotline}</span>
               </>
             )}
           </div>

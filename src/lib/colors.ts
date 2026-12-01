@@ -1,4 +1,16 @@
+import {
+  BatteryCharging,
+  Camera,
+  Layers,
+  LucideIcon,
+  PlugZap,
+  Shield,
+  Smartphone,
+  Volume2,
+  Wrench,
+} from 'lucide-react';
 import { CategoryColor } from '../types';
+import { normalizeText } from './parser';
 
 export interface CategoryColorTheme {
   label: string;
@@ -8,6 +20,16 @@ export interface CategoryColorTheme {
   tabActiveBg: string;
   tabActiveText: string;
   ring: string;
+  borderLeft: string;
+  headerBg: string;
+  headerBorder: string;
+  headerText: string;
+  iconBg: string;
+  iconText: string;
+  priceTagBg: string;
+  priceTagBorder: string;
+  priceTagText: string;
+  priceTagHover: string;
 }
 
 export const CATEGORY_COLOR_MAP: Record<CategoryColor, CategoryColorTheme> = {
@@ -19,6 +41,16 @@ export const CATEGORY_COLOR_MAP: Record<CategoryColor, CategoryColorTheme> = {
     tabActiveBg: 'bg-blue-600',
     tabActiveText: 'text-white',
     ring: 'ring-blue-500',
+    borderLeft: 'border-l-blue-600',
+    headerBg: 'bg-blue-50/85',
+    headerBorder: 'border-blue-100',
+    headerText: 'text-blue-900',
+    iconBg: 'bg-blue-600',
+    iconText: 'text-white',
+    priceTagBg: 'bg-blue-50/80',
+    priceTagBorder: 'border-blue-200/80',
+    priceTagText: 'text-blue-800',
+    priceTagHover: 'hover:bg-blue-100 hover:border-blue-300',
   },
   emerald: {
     label: 'Xanh lá',
@@ -28,6 +60,16 @@ export const CATEGORY_COLOR_MAP: Record<CategoryColor, CategoryColorTheme> = {
     tabActiveBg: 'bg-emerald-600',
     tabActiveText: 'text-white',
     ring: 'ring-emerald-500',
+    borderLeft: 'border-l-emerald-600',
+    headerBg: 'bg-emerald-50/85',
+    headerBorder: 'border-emerald-100',
+    headerText: 'text-emerald-900',
+    iconBg: 'bg-emerald-600',
+    iconText: 'text-white',
+    priceTagBg: 'bg-emerald-50/80',
+    priceTagBorder: 'border-emerald-200/80',
+    priceTagText: 'text-emerald-800',
+    priceTagHover: 'hover:bg-emerald-100 hover:border-emerald-300',
   },
   amber: {
     label: 'Cam',
@@ -37,6 +79,16 @@ export const CATEGORY_COLOR_MAP: Record<CategoryColor, CategoryColorTheme> = {
     tabActiveBg: 'bg-amber-600',
     tabActiveText: 'text-white',
     ring: 'ring-amber-500',
+    borderLeft: 'border-l-amber-500',
+    headerBg: 'bg-amber-50/90',
+    headerBorder: 'border-amber-100',
+    headerText: 'text-amber-950',
+    iconBg: 'bg-amber-500',
+    iconText: 'text-white',
+    priceTagBg: 'bg-amber-50/80',
+    priceTagBorder: 'border-amber-200/80',
+    priceTagText: 'text-amber-900',
+    priceTagHover: 'hover:bg-amber-100 hover:border-amber-300',
   },
   violet: {
     label: 'Tím',
@@ -46,6 +98,16 @@ export const CATEGORY_COLOR_MAP: Record<CategoryColor, CategoryColorTheme> = {
     tabActiveBg: 'bg-violet-600',
     tabActiveText: 'text-white',
     ring: 'ring-violet-500',
+    borderLeft: 'border-l-violet-600',
+    headerBg: 'bg-violet-50/85',
+    headerBorder: 'border-violet-100',
+    headerText: 'text-violet-900',
+    iconBg: 'bg-violet-600',
+    iconText: 'text-white',
+    priceTagBg: 'bg-violet-50/80',
+    priceTagBorder: 'border-violet-200/80',
+    priceTagText: 'text-violet-800',
+    priceTagHover: 'hover:bg-violet-100 hover:border-violet-300',
   },
   cyan: {
     label: 'Xanh ngọc',
@@ -55,6 +117,16 @@ export const CATEGORY_COLOR_MAP: Record<CategoryColor, CategoryColorTheme> = {
     tabActiveBg: 'bg-cyan-600',
     tabActiveText: 'text-white',
     ring: 'ring-cyan-500',
+    borderLeft: 'border-l-cyan-600',
+    headerBg: 'bg-cyan-50/85',
+    headerBorder: 'border-cyan-100',
+    headerText: 'text-cyan-950',
+    iconBg: 'bg-cyan-600',
+    iconText: 'text-white',
+    priceTagBg: 'bg-cyan-50/80',
+    priceTagBorder: 'border-cyan-200/80',
+    priceTagText: 'text-cyan-900',
+    priceTagHover: 'hover:bg-cyan-100 hover:border-cyan-300',
   },
   rose: {
     label: 'Đỏ hồng',
@@ -64,6 +136,16 @@ export const CATEGORY_COLOR_MAP: Record<CategoryColor, CategoryColorTheme> = {
     tabActiveBg: 'bg-rose-600',
     tabActiveText: 'text-white',
     ring: 'ring-rose-500',
+    borderLeft: 'border-l-rose-600',
+    headerBg: 'bg-rose-50/85',
+    headerBorder: 'border-rose-100',
+    headerText: 'text-rose-900',
+    iconBg: 'bg-rose-600',
+    iconText: 'text-white',
+    priceTagBg: 'bg-rose-50/80',
+    priceTagBorder: 'border-rose-200/80',
+    priceTagText: 'text-rose-800',
+    priceTagHover: 'hover:bg-rose-100 hover:border-rose-300',
   },
   slate: {
     label: 'Xám trung tính',
@@ -73,6 +155,16 @@ export const CATEGORY_COLOR_MAP: Record<CategoryColor, CategoryColorTheme> = {
     tabActiveBg: 'bg-slate-800',
     tabActiveText: 'text-white',
     ring: 'ring-slate-500',
+    borderLeft: 'border-l-slate-600',
+    headerBg: 'bg-slate-100/90',
+    headerBorder: 'border-slate-200/80',
+    headerText: 'text-slate-900',
+    iconBg: 'bg-slate-700',
+    iconText: 'text-white',
+    priceTagBg: 'bg-slate-100/90',
+    priceTagBorder: 'border-slate-200',
+    priceTagText: 'text-slate-800',
+    priceTagHover: 'hover:bg-slate-200/80 hover:border-slate-300',
   },
 };
 
@@ -81,4 +173,33 @@ export function getCategoryTheme(color: CategoryColor | string): CategoryColorTh
     return CATEGORY_COLOR_MAP[color as CategoryColor];
   }
   return CATEGORY_COLOR_MAP.blue;
+}
+
+/**
+ * Fixed icon mapping by service category name for instant visual recognition.
+ */
+export function getCategoryIcon(categoryName: string): LucideIcon {
+  const norm = normalizeText(categoryName);
+  if (norm.includes('man hinh') || norm.includes('man ') || norm === 'man') {
+    return Smartphone;
+  }
+  if (norm.includes('pin')) {
+    return BatteryCharging;
+  }
+  if (norm.includes('ep kinh') || norm.includes('kinh man') || norm.includes('mat kinh')) {
+    return Layers;
+  }
+  if (norm.includes('sac') || norm.includes('chan sac') || norm.includes('cap sac')) {
+    return PlugZap;
+  }
+  if (norm.includes('cam')) {
+    return Camera;
+  }
+  if (norm.includes('loa') || norm.includes('mic') || norm.includes('am thanh')) {
+    return Volume2;
+  }
+  if (norm.includes('lung') || norm.includes('vo') || norm.includes('suon')) {
+    return Shield;
+  }
+  return Wrench;
 }
