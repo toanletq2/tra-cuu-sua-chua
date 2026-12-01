@@ -41,14 +41,31 @@ export function splitPriceTiers(priceRaw: string): string[] {
 }
 
 /**
+ * Normalize text so fancy Unicode mathematical bold/italic characters (e.g. from Zalo/Facebook),
+ * fullwidth characters, zero-width marks, and decomposed Vietnamese NFD accents all become
+ * clean canonical NFC text that renders uniformly in Be Vietnam Pro.
+ */
+export function sanitizeUniformText(input: string): string {
+  if (!input) return '';
+  return input
+    .normalize('NFKC')
+    .normalize('NFC')
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\u200B-\u200D\u2060\uFEFF]/g, '')
+    .replace(/\u00A0/g, ' ');
+}
+
+/**
  * Smart Raw Text Parser:
  * - Ignores blank lines.
+ * - Normalizes fancy Unicode characters & NFD accents into clean uniform text.
  * - Strips leading list markers: •, ◦, ▪, ▫, ●, ○, -, –, —, *, +, or "o " (only followed by whitespace).
  * - Detects group headers: lines ending with ":" with nothing after ":".
  * - Parses "Model Name: Price" lines into structured records within Firestore limits.
  */
 export function parseRawPriceTable(rawText: string): ParseResult {
-  const lines = rawText.split(/\r?\n/);
+  const cleanRawText = sanitizeUniformText(rawText);
+  const lines = cleanRawText.split('\n');
   const items: ParsedPriceLine[] = [];
   const groupsSet = new Set<string>();
   const skipped: SkippedLine[] = [];

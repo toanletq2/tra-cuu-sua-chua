@@ -36,7 +36,7 @@ import {
   seedDefaultCatalogToFirestore,
   updateCategoryMeta,
 } from '../lib/firestoreService';
-import { parseRawPriceTable } from '../lib/parser';
+import { parseRawPriceTable, sanitizeUniformText } from '../lib/parser';
 
 interface AdminDashboardProps {
   user: User;
@@ -126,10 +126,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     const rawClipboard = e.clipboardData.getData('text/plain');
     if (!rawClipboard) return;
 
-    const cleanPlainText = rawClipboard
-      .replace(/\r\n?/g, '\n')
-      .replace(/[\u200B-\u200D\uFEFF]/g, '')
-      .replace(/\u00A0/g, ' ');
+    const cleanPlainText = sanitizeUniformText(rawClipboard);
 
     const el = e.currentTarget;
     const start = el.selectionStart ?? draftText.length;
@@ -159,10 +156,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     if (!selectedCategory) return;
     setSavingPrices(true);
     setActionError(null);
+    const normalizedRaw = sanitizeUniformText(draftText);
+    if (normalizedRaw !== draftText) {
+      setDraftText(normalizedRaw);
+    }
     try {
       const { savedCount } = await saveCategoryPriceTable(
         selectedCategory.id,
-        draftText,
+        normalizedRaw,
         settings
       );
       onNotify(`Đã lưu & cập nhật ${savedCount} model cho danh mục "${selectedCategory.name}"`);

@@ -25,7 +25,11 @@ import {
   subscribePriceItems,
   subscribeStoreSettings,
 } from './lib/firestoreService';
-import { formatCombinedZaloQuote, searchPriceItems } from './lib/parser';
+import {
+  formatCombinedZaloQuote,
+  sanitizeUniformText,
+  searchPriceItems,
+} from './lib/parser';
 import { Category, PriceItem, StoreSettings } from './types';
 
 function isAdminPath(): boolean {
@@ -338,7 +342,7 @@ function PriceLookupApp() {
               }}
               className="text-lg sm:text-xl font-extrabold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
             >
-              {activeSettings.shopName}
+              {sanitizeUniformText(activeSettings.shopName)}
             </a>
 
             <div className="flex items-center gap-3 shrink-0">
@@ -445,7 +449,7 @@ function PriceLookupApp() {
                   }`}
                   aria-hidden="true"
                 />
-                <span>{cat.name}</span>
+                <span>{sanitizeUniformText(cat.name)}</span>
                 <span
                   className={`text-xs tabular-nums ${
                     isActive ? 'text-white/80' : 'text-slate-400'

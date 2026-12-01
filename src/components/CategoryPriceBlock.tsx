@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Check, Copy } from 'lucide-react';
 import { Category, PriceItem } from '../types';
 import { getCategoryIcon, getCategoryTheme } from '../lib/colors';
-import { formatZaloQuote } from '../lib/parser';
+import { formatZaloQuote, sanitizeUniformText } from '../lib/parser';
 
 interface CategoryPriceBlockProps {
   category: Category;
@@ -93,7 +93,7 @@ export const CategoryPriceBlock: React.FC<CategoryPriceBlockProps> = ({
           <h2
             className={`text-base sm:text-[17px] font-extrabold tracking-tight truncate ${theme.headerText}`}
           >
-            {category.name}
+            {sanitizeUniformText(category.name)}
           </h2>
         </div>
 
@@ -119,32 +119,33 @@ export const CategoryPriceBlock: React.FC<CategoryPriceBlockProps> = ({
               <div className="min-w-0 flex-1">
                 {showGroupLabel && (
                   <div className="text-[11px] font-semibold text-slate-400 truncate mb-0.5">
-                    {item.groupName}
+                    {sanitizeUniformText(item.groupName)}
                   </div>
                 )}
 
                 <div className="text-[15px] sm:text-base font-bold text-slate-900 leading-snug">
-                  {item.modelName}
+                  {sanitizeUniformText(item.modelName)}
                 </div>
 
                 {/* Price Tiers as crisp distinct pills/tags */}
                 <div className="mt-2 flex flex-wrap items-center gap-1.5">
                   {item.prices.map((price, pIdx) => {
-                    const tierKey = `${item.id}::${price}`;
+                    const cleanPrice = sanitizeUniformText(price);
+                    const tierKey = `${item.id}::${cleanPrice}`;
                     const isTierCopied = copiedId === tierKey;
                     return (
                       <button
-                        key={`${price}-${pIdx}`}
+                        key={`${cleanPrice}-${pIdx}`}
                         type="button"
-                        onClick={() => handleCopy(item, price)}
-                        title={`Bấm để copy mức giá ${price}`}
+                        onClick={() => handleCopy(item, cleanPrice)}
+                        title={`Bấm để copy mức giá ${cleanPrice}`}
                         className={`inline-flex items-center min-h-[28px] px-2.5 py-0.5 rounded-full border text-[13px] sm:text-sm font-bold tabular-nums transition-colors duration-150 active:scale-[0.97] whitespace-nowrap ${
                           isTierCopied
                             ? 'bg-emerald-50 border-emerald-300 text-emerald-700'
                             : `${theme.priceTagBg} ${theme.priceTagBorder} ${theme.priceTagText} ${theme.priceTagHover}`
                         }`}
                       >
-                        {price}
+                        {cleanPrice}
                       </button>
                     );
                   })}
