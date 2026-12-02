@@ -128,12 +128,12 @@ function PriceLookupApp() {
     category: Category;
   } | null>(null);
 
-  // Admin-only Wholesale state (strictly gated behind isLoggedInAdmin)
+  // IPHONE (retail) ⇄ ANDROID (wholesale) lookup mode (accessible to all users; cost & edit gated behind isLoggedInAdmin)
   const [homeMode, setHomeMode] = useState<'retail' | 'wholesale'>('retail');
   const [adminInitialTab, setAdminInitialTab] = useState<'retail' | 'wholesale'>('retail');
   const [wholesaleSuppliers, setWholesaleSuppliers] = useState<WholesaleSupplier[]>([]);
   const [wholesaleItems, setWholesaleItems] = useState<WholesaleItem[]>([]);
-  const [loadingWholesale, setLoadingWholesale] = useState<boolean>(false);
+  const [loadingWholesale, setLoadingWholesale] = useState<boolean>(true);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -284,16 +284,9 @@ function PriceLookupApp() {
 
   const isLoggedInAdmin = Boolean(user && isAuthorizedAdmin);
 
-  // Strict security gate: subscribe to wholesale collections ONLY when authenticated as Admin
+  // Live Firestore subscriptions for ANDROID (wholesale) lookup — available to all users;
+  // WholesaleLookupView strictly hides cost price ("Vốn") and edit controls when !isLoggedInAdmin.
   useEffect(() => {
-    if (!authReady || !isLoggedInAdmin) {
-      setWholesaleSuppliers([]);
-      setWholesaleItems([]);
-      setLoadingWholesale(false);
-      setHomeMode('retail');
-      return;
-    }
-
     setLoadingWholesale(true);
     let loadedSup = false;
     let loadedItems = false;
@@ -309,7 +302,7 @@ function PriceLookupApp() {
       },
       (err) => {
         setLoadingWholesale(false);
-        showToast(err.message || 'Không thể tải danh sách nhà cung cấp giá sỉ.');
+        showToast(err.message || 'Không thể tải danh sách nhà cung cấp.');
       }
     );
 
@@ -321,7 +314,7 @@ function PriceLookupApp() {
       },
       (err) => {
         setLoadingWholesale(false);
-        showToast(err.message || 'Không thể tải dữ liệu giá sỉ.');
+        showToast(err.message || 'Không thể tải dữ liệu bảng giá màn hình.');
       }
     );
 
@@ -329,7 +322,7 @@ function PriceLookupApp() {
       unsubSup();
       unsubItems();
     };
-  }, [authReady, isLoggedInAdmin, showToast]);
+  }, [showToast]);
 
   // Local sample fallback ONLY when Firestore (and cache) has no categories yet
   const fallbackCatalog = useMemo(() => buildLocalFallbackCatalog(), []);
@@ -567,7 +560,6 @@ function PriceLookupApp() {
 
   const handleAdminSignOut = async () => {
     setEditingTarget(null);
-    setHomeMode('retail');
     await signOut(auth);
     showToast('Đã đăng xuất quyền Quản trị');
   };
@@ -693,17 +685,13 @@ function PriceLookupApp() {
                 </a>
               )}
 
-              {/* Prominent IPHONE ⇄ ANDROID Mode Switch Button */}
+              {/* Prominent IPHONE ⇄ ANDROID Mode Switch Button (Unlocked for all users) */}
               {(() => {
-                const isWholesaleMode = isLoggedInAdmin && homeMode === 'wholesale';
+                const isWholesaleMode = homeMode === 'wholesale';
                 return (
                   <button
                     type="button"
                     onClick={() => {
-                      if (!isLoggedInAdmin) {
-                        navigateTo(true, 'retail');
-                        return;
-                      }
                       setHomeMode((prev) =>
                         prev === 'wholesale' ? 'retail' : 'wholesale'
                       );
@@ -711,11 +699,9 @@ function PriceLookupApp() {
                     }}
                     aria-pressed={isWholesaleMode}
                     aria-label={
-                      isLoggedInAdmin
-                        ? isWholesaleMode
-                          ? 'Đang ở chế độ ANDROID (Giá Sỉ) - Bấm để chuyển sang IPHONE (Giá Lẻ)'
-                          : 'Đang ở chế độ IPHONE (Giá Lẻ) - Bấm để chuyển sang ANDROID (Giá Sỉ)'
-                        : 'Chế độ IPHONE'
+                      isWholesaleMode
+                        ? 'Đang ở chế độ ANDROID - Bấm để chuyển sang IPHONE'
+                        : 'Đang ở chế độ IPHONE - Bấm để chuyển sang ANDROID'
                     }
                     className={`inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[38px] px-3 sm:px-3.5 rounded-lg text-[15px] sm:text-base font-extrabold tracking-wide uppercase text-white shadow-xs transition-all whitespace-nowrap shrink-0 active:scale-[0.97] ${
                       isWholesaleMode
@@ -724,12 +710,10 @@ function PriceLookupApp() {
                     }`}
                   >
                     <span>{isWholesaleMode ? 'ANDROID' : 'IPHONE'}</span>
-                    {isLoggedInAdmin && (
-                      <ArrowLeftRight
-                        className="w-3.5 h-3.5 sm:w-4 sm:h-4 opacity-90 shrink-0"
-                        aria-hidden="true"
-                      />
-                    )}
+                    <ArrowLeftRight
+                      className="w-3.5 h-3.5 sm:w-4 sm:h-4 opacity-90 shrink-0"
+                      aria-hidden="true"
+                    />
                   </button>
                 );
               })()}
@@ -759,7 +743,7 @@ function PriceLookupApp() {
           </div>
 
           {/* Prominent Live Search Bar (shown in Retail mode; Wholesale has its own dedicated search) */}
-          {!(isLoggedInAdmin && homeMode === 'wholesale') && (
+          {homeMode !== 'wholesale' && (
             <form onSubmit={handleSearchSubmit} className="pb-2.5">
               <div className="relative">
                 <Search
@@ -798,7 +782,7 @@ function PriceLookupApp() {
       </header>
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 pt-4 pb-10">
-        {isLoggedInAdmin && homeMode === 'wholesale' ? (
+        {homeMode === 'wholesale' ? (
           <WholesaleLookupView
             suppliers={wholesaleSuppliers}
             items={wholesaleItems}

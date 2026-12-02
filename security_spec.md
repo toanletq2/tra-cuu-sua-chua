@@ -2,8 +2,8 @@
 
 ## 1. Data Invariants
 1. **Default Deny**: All unmatched paths are unconditionally denied (`allow read, write: if false`).
-2. **Public Catalog Isolation**: Customers and staff can read `/settings/store`, `/categories/{categoryId}`, and `/priceItems/{itemId}` ONLY when `resource.data.isPublic == true`. No PII exists in these collections.
-3. **Admin-Only Writes**: All `create`, `update`, and `delete` operations across `/settings`, `/categories`, and `/priceItems` require a verified Admin (`isAdmin()`), verified either via the bootstrapped admin email with `email_verified == true` or membership in `/admins/{uid}` with `email_verified == true`.
+2. **Public Catalog Isolation**: Customers and staff can read `/settings/store`, `/categories/{categoryId}`, and `/priceItems/{itemId}` ONLY when `resource.data.isPublic == true`, and can read `/wholesaleSuppliers/{supplierId}` and `/wholesaleItems/{itemId}` when `resource.data.sortOrder >= 0` for customer quote lookup on the ANDROID page (cost price and edit controls remain strictly hidden in the UI unless authenticated as Admin). No PII exists in these collections.
+3. **Admin-Only Writes**: All `create`, `update`, and `delete` operations across `/settings`, `/categories`, `/priceItems`, `/wholesaleSuppliers`, and `/wholesaleItems` require a verified Admin (`isAdmin()`), verified either via the bootstrapped admin email with `email_verified == true` or membership in `/admins/{uid}` with `email_verified == true`.
 4. **Relational Integrity (Atomicity)**: A `/priceItems/{itemId}` document cannot be created unless its parent `/categories/{categoryId}` exists after the write (`existsAfter(...)`).
 5. **Immutable Audit Fields**: `createdAt` on `/categories`, `/priceItems`, and `/admins` cannot change after creation; timestamps must match `request.time`; `updatedBy` / `createdBy` must strictly equal `request.auth.uid`.
 6. **PII & RBAC Isolation**: `/admins/{adminUid}` contains admin emails and is never publicly readable or listable; only the bootstrap admin can manage `/admins`, and an admin can only `get` their own record.

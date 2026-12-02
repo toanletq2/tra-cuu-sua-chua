@@ -223,10 +223,10 @@ service cloud.firestore {
         && isAdmin();
     }
 
-    // --- Collection: /wholesaleSuppliers/{supplierId} (PRIVATE ADMIN-ONLY) ---
+    // --- Collection: /wholesaleSuppliers/{supplierId} (Public lookup read; Admin-only writes) ---
     match /wholesaleSuppliers/{supplierId} {
-      allow get: if isSignedIn() && isValidId(supplierId) && isAdmin();
-      allow list: if isSignedIn() && (isBootstrapAdmin() || (isVerifiedUser() && resource.data.updatedBy == request.auth.uid));
+      allow get: if isValidId(supplierId) && (resource == null || existing().sortOrder >= 0);
+      allow list: if resource.data.sortOrder >= 0;
 
       allow create: if isSignedIn()
         && isValidId(supplierId)
@@ -248,10 +248,10 @@ service cloud.firestore {
         && isAdmin();
     }
 
-    // --- Collection: /wholesaleItems/{itemId} (PRIVATE ADMIN-ONLY) ---
+    // --- Collection: /wholesaleItems/{itemId} (Public lookup read; Admin-only writes) ---
     match /wholesaleItems/{itemId} {
-      allow get: if isSignedIn() && isValidId(itemId) && isAdmin();
-      allow list: if isSignedIn() && (isBootstrapAdmin() || (isVerifiedUser() && resource.data.updatedBy == request.auth.uid));
+      allow get: if isValidId(itemId) && (resource == null || existing().sortOrder >= 0);
+      allow list: if resource.data.sortOrder >= 0;
 
       allow create: if isSignedIn()
         && isValidId(itemId)

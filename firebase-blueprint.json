@@ -160,7 +160,7 @@
     },
     "WholesaleSupplier": {
       "title": "WholesaleSupplier",
-      "description": "Private admin-only screen parts wholesale supplier and its raw pasted Zalo price sheet.",
+      "description": "Screen parts supplier and its raw pasted Zalo price sheet (publicly readable for customer quote lookup; Admin-only writes).",
       "type": "object",
       "properties": {
         "name": {
@@ -231,7 +231,7 @@
     },
     "WholesaleItem": {
       "title": "WholesaleItem",
-      "description": "Private admin-only parsed wholesale screen price entry linked to a supplier.",
+      "description": "Parsed wholesale screen price entry linked to a supplier (publicly readable for customer quote lookup; Admin-only writes).",
       "type": "object",
       "properties": {
         "supplierId": {
@@ -359,11 +359,11 @@
     },
     "/wholesaleSuppliers/{supplierId}": {
       "schema": { "$ref": "#/entities/WholesaleSupplier" },
-      "description": "Private admin-only wholesale screen suppliers and their raw Zalo price sheets."
+      "description": "Screen suppliers and raw Zalo price sheets (publicly readable for customer quote lookup; Admin-only writes)."
     },
     "/wholesaleItems/{itemId}": {
       "schema": { "$ref": "#/entities/WholesaleItem" },
-      "description": "Private admin-only parsed wholesale screen price items linked to suppliers."
+      "description": "Parsed wholesale screen price items linked to suppliers (publicly readable for customer quote lookup; Admin-only writes)."
     },
     "/admins/{adminUid}": {
       "schema": { "$ref": "#/entities/AdminRecord" },

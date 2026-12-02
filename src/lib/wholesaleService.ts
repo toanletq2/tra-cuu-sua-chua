@@ -9,6 +9,7 @@ import {
   setDoc,
   Timestamp,
   updateDoc,
+  where,
   writeBatch,
 } from 'firebase/firestore';
 import {
@@ -46,15 +47,14 @@ function requireAdminUid(): string {
 }
 
 /**
- * Subscribe to private admin-only wholesaleSuppliers collection.
- * Caller MUST only invoke this when authReady && isAuthorizedAdmin.
+ * Subscribe to wholesaleSuppliers collection (publicly readable for customer quote lookup).
  */
 export function subscribeWholesaleSuppliers(
   onData: (suppliers: WholesaleSupplier[]) => void,
   onError?: (err: Error) => void
 ): () => void {
   const path = 'wholesaleSuppliers';
-  const q = query(collection(db, path));
+  const q = query(collection(db, path), where('sortOrder', '>=', 0));
   return onSnapshot(
     q,
     (snapshot) => {
@@ -91,15 +91,14 @@ export function subscribeWholesaleSuppliers(
 }
 
 /**
- * Subscribe to private admin-only wholesaleItems collection (both screens & batteries).
- * Caller MUST only invoke this when authReady && isAuthorizedAdmin.
+ * Subscribe to wholesaleItems collection (publicly readable for customer quote lookup).
  */
 export function subscribeWholesaleItems(
   onData: (items: WholesaleItem[]) => void,
   onError?: (err: Error) => void
 ): () => void {
   const path = 'wholesaleItems';
-  const q = query(collection(db, path));
+  const q = query(collection(db, path), where('sortOrder', '>=', 0));
   return onSnapshot(
     q,
     (snapshot) => {
@@ -231,7 +230,9 @@ export async function deleteWholesaleSupplierAndItems(supplierId: string): Promi
   const path = `wholesaleSuppliers/${supplierId}`;
 
   try {
-    const snap = await getDocs(collection(db, 'wholesaleItems'));
+    const snap = await getDocs(
+      query(collection(db, 'wholesaleItems'), where('sortOrder', '>=', 0))
+    );
     const docsToDelete = snap.docs.filter((d) => d.data().supplierId === supplierId);
 
     for (let i = 0; i < docsToDelete.length; i += 400) {
@@ -268,7 +269,9 @@ export async function saveWholesaleSupplierSheetByPartType(
   const path = `wholesaleSuppliers/${supplierId}`;
 
   try {
-    const existingSnap = await getDocs(collection(db, 'wholesaleItems'));
+    const existingSnap = await getDocs(
+      query(collection(db, 'wholesaleItems'), where('sortOrder', '>=', 0))
+    );
     const oldDocs = existingSnap.docs.filter((d) => {
       const data = d.data();
       const docPartType: WholesalePartType =
