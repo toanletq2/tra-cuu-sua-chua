@@ -1080,8 +1080,8 @@ function PriceLookupApp() {
             ) : (
               <>
                 {isSearching ? (
-                  /* Compact Horizontal Cards for Search Results (space-y-2 on #F1F5F9) */
-                  <div className="space-y-2">
+                  /* High-Contrast Service Cards for Search Results (space-y-3 on #F1F5F9) */
+                  <div className="space-y-3">
                     {groupedCategoryBlocks.map(({ category, items }) => (
                       <CompactSearchResultCard
                         key={category.id}
@@ -1090,7 +1090,6 @@ function PriceLookupApp() {
                         shopName={activeSettings.shopName}
                         zaloFooter={activeSettings.zaloFooter}
                         isAdmin={isLoggedInAdmin}
-                        hideModelName={Boolean(unifiedSearchModelTitle)}
                         onQuickEdit={handleOpenQuickEdit}
                         onItemInteracted={handleItemInteracted}
                         onCopied={showToast}

@@ -767,7 +767,9 @@ export function cleanRetailModelDisplay(rawModel: string): {
   fullClean: string;
 } {
   let text = sanitizeUniformText(rawModel)
-    .replace(/^[\s◦•·▪▫●○►▸‣–—\-*>]+/u, '')
+    .replace(/[\u200B-\u200F\uFEFF]/g, '')
+    .replace(/[◦•·∘○●▪▫■□⚪⚫‣⁃∙・･►▸➤➢➣➜➔]+/gu, ' ')
+    .replace(/^[\s°º–—\-*+>]+/u, '')
     .replace(/\s+/g, ' ')
     .trim();
 

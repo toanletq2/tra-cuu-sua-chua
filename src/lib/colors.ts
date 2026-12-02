@@ -247,3 +247,48 @@ export function getCompactCategoryBorderClass(
   return getCategoryTheme(fallbackColor ?? 'blue').borderLeft;
 }
 
+/**
+ * Exact high-contrast solid header background color per service category (tab IPHONE / Giá Lẻ):
+ * - MÀN HÌNH: #2563EB (deep blue)
+ * - PIN BISON / branded batteries (Pisen, Deji, EU, Ori, DLC...): #0284C7 (deep sky blue)
+ * - PIN: #16A34A (deep green)
+ * - ÉP KÍNH: #0D9488 (deep teal)
+ * - CỤM SẠC: #7C3AED (deep purple)
+ * - KÍNH LƯNG: #334155 (deep charcoal slate)
+ * - CAMERA: #D97706 (deep amber/orange)
+ * - LOA / FACEID / DỊCH VỤ KHÁC: #E11D48 (deep rose/crimson)
+ */
+export function getSolidCategoryHeaderBgClass(categoryName: string): string {
+  const norm = normalizeText(categoryName);
+  if (norm.includes('man hinh') || norm.includes('man ') || norm === 'man') {
+    return 'bg-[#2563EB]';
+  }
+  if (
+    norm.includes('bison') ||
+    norm.includes('pisen') ||
+    norm.includes('deji') ||
+    norm.includes('vmas') ||
+    norm.includes('eu') ||
+    norm.includes('hang')
+  ) {
+    return 'bg-[#0284C7]';
+  }
+  if (norm.includes('pin')) {
+    return 'bg-[#16A34A]';
+  }
+  if (norm.includes('ep kinh') || norm.includes('kinh man') || norm.includes('mat kinh')) {
+    return 'bg-[#0D9488]';
+  }
+  if (norm.includes('sac') || norm.includes('chan sac') || norm.includes('cap sac')) {
+    return 'bg-[#7C3AED]';
+  }
+  if (norm.includes('kinh lung') || norm.includes('lung') || norm.includes('vo') || norm.includes('suon')) {
+    return 'bg-[#334155]';
+  }
+  if (norm.includes('cam')) {
+    return 'bg-[#D97706]';
+  }
+  return 'bg-[#E11D48]';
+}
+
+
