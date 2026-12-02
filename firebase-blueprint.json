@@ -311,9 +311,43 @@
       },
       "required": ["supplierId", "brand", "brands", "primaryModel", "displayModel", "sharedModels", "groupName", "priceRaw", "entries", "sortOrder", "createdAt", "updatedAt", "updatedBy"]
     },
+    "AccessSettings": {
+      "title": "AccessSettings",
+      "description": "3-tier access control configuration (staff shared password and sub-admin accounts). Managed exclusively by Primary Admin.",
+      "type": "object",
+      "properties": {
+        "staff_password": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 60,
+          "description": "Shared access password for Staff role."
+        },
+        "sub_admins": {
+          "type": "array",
+          "description": "Bounded list (0 to 20) of sub-admin account objects { id, name, password }."
+        },
+        "sub_admin_keys": {
+          "type": "array",
+          "description": "Bounded list (0 to 20) of SHA-256 derived sub-admin write keys corresponding 1-to-1 with sub_admins."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last access configuration update."
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the Primary Admin who last updated access settings."
+        }
+      },
+      "required": ["staff_password", "sub_admins", "sub_admin_keys", "updatedAt", "updatedBy"]
+    },
     "AdminRecord": {
       "title": "AdminRecord",
-      "description": "Restricted RBAC document granting admin privileges to a specific user UID.",
+      "description": "Restricted RBAC document granting primary admin privileges to a specific user UID.",
       "type": "object",
       "properties": {
         "email": {
@@ -345,6 +379,10 @@
     }
   },
   "firestore": {
+    "/access_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/AccessSettings" },
+      "description": "Singleton 3-tier access settings document at /access_settings/config (Primary Admin writes only)."
+    },
     "/settings/{settingId}": {
       "schema": { "$ref": "#/entities/StoreSettings" },
       "description": "Singleton public store settings document at /settings/store."
@@ -359,15 +397,15 @@
     },
     "/wholesaleSuppliers/{supplierId}": {
       "schema": { "$ref": "#/entities/WholesaleSupplier" },
-      "description": "Screen suppliers and raw Zalo price sheets (publicly readable for customer quote lookup; Admin-only writes)."
+      "description": "Screen suppliers and raw Zalo price sheets (readable for customer quote lookup; Primary & Sub-Admin writes)."
     },
     "/wholesaleItems/{itemId}": {
       "schema": { "$ref": "#/entities/WholesaleItem" },
-      "description": "Parsed wholesale screen price items linked to suppliers (publicly readable for customer quote lookup; Admin-only writes)."
+      "description": "Parsed wholesale screen price items linked to suppliers (readable for customer quote lookup; Primary & Sub-Admin writes)."
     },
     "/admins/{adminUid}": {
       "schema": { "$ref": "#/entities/AdminRecord" },
-      "description": "Private RBAC registry of authorized admin UIDs."
+      "description": "Private RBAC registry of authorized primary admin UIDs."
     }
   }
 }

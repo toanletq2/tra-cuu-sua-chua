@@ -253,4 +253,41 @@ export interface WholesaleParseResult {
   skipped: SkippedLine[];
 }
 
+// --- 3-TIER ACCESS CONTROL (NHÂN VIÊN / ADMIN PHỤ / ADMIN CHÍNH) ---
+
+export type AccessRole = 'staff' | 'sub_admin' | 'primary_admin';
+
+export const ACCESS_LIMITS = {
+  PASSWORD_MIN: 3,
+  PASSWORD_MAX: 60,
+  SUB_ADMIN_NAME_MAX: 60,
+  SUB_ADMINS_MAX: 20,
+} as const;
+
+export interface SubAdminAccount {
+  id: string;
+  name: string;
+  password: string;
+}
+
+export interface AccessSettingsConfig {
+  staff_password: string;
+  sub_admins: SubAdminAccount[];
+  sub_admin_keys: string[];
+  updatedAt: Date | null;
+  updatedBy?: string;
+  existsInDb: boolean;
+}
+
+export type StoredPasswordSession =
+  | {
+      role: 'staff';
+      password: string;
+    }
+  | {
+      role: 'sub_admin';
+      subAdminId: string;
+      subAdminName: string;
+      password: string;
+    };
 

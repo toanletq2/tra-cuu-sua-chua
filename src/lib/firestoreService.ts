@@ -21,7 +21,10 @@ import {
 } from '../types';
 import { DEFAULT_CATEGORY_SEEDS, DEFAULT_STORE_SETTINGS } from './defaultData';
 import {
-  auth,
+  isUsingSubAdminWriteKey,
+  requireWriteActorId,
+} from './accessService';
+import {
   BOOTSTRAP_ADMIN_EMAIL,
   db,
   handleFirestoreError,
@@ -195,11 +198,37 @@ export function subscribePriceItems(
 }
 
 function requireAdminUid(): string {
-  const uid = auth.currentUser?.uid;
-  if (!uid) {
-    throw new Error('Bạn cần đăng nhập quản trị để thực hiện thao tác này.');
+  return requireWriteActorId();
+}
+
+async function checkStoreSettingsExists(): Promise<boolean> {
+  const snap = await getDoc(doc(db, 'settings', 'store'));
+  return snap.exists();
+}
+
+function appendStoreTouchToBatch(
+  batch: ReturnType<typeof writeBatch>,
+  actorId: string,
+  storeExists: boolean,
+  currentSettings?: StoreSettings | null
+): void {
+  const ref = doc(db, 'settings', 'store');
+  if (storeExists) {
+    batch.update(ref, {
+      updatedAt: serverTimestamp(),
+      updatedBy: actorId,
+    });
+  } else {
+    const base = currentSettings ?? DEFAULT_STORE_SETTINGS;
+    batch.set(ref, {
+      shopName: base.shopName.slice(0, VALIDATION_LIMITS.SHOP_NAME_MAX),
+      hotline: base.hotline.slice(0, VALIDATION_LIMITS.HOTLINE_MAX),
+      zaloFooter: base.zaloFooter.slice(0, VALIDATION_LIMITS.ZALO_FOOTER_MAX),
+      isPublic: true,
+      updatedAt: serverTimestamp(),
+      updatedBy: actorId,
+    });
   }
-  return uid;
 }
 
 /**
@@ -356,20 +385,32 @@ export async function deleteCategoryAndItems(
     const snap = await getDocs(existingQuery);
     const docsToDelete = snap.docs.filter((d) => d.data().categoryId === categoryId);
 
-    // Delete price items in chunks of 400
-    for (let i = 0; i < docsToDelete.length; i += 400) {
+    const needsSubAdminBatchTouch = isUsingSubAdminWriteKey();
+    let storeExists = needsSubAdminBatchTouch ? await checkStoreSettingsExists() : true;
+
+    // Delete price items in chunks of 390 (leaves room for atomic settings/store touch)
+    for (let i = 0; i < docsToDelete.length; i += 390) {
       const batch = writeBatch(db);
-      for (const itemDoc of docsToDelete.slice(i, i + 400)) {
+      for (const itemDoc of docsToDelete.slice(i, i + 390)) {
         batch.delete(itemDoc.ref);
       }
+      if (needsSubAdminBatchTouch) {
+        appendStoreTouchToBatch(batch, uid, storeExists, currentSettings);
+      }
       await batch.commit();
+      storeExists = true;
     }
 
     const catBatch = writeBatch(db);
     catBatch.delete(doc(db, 'categories', categoryId));
+    if (needsSubAdminBatchTouch) {
+      appendStoreTouchToBatch(catBatch, uid, storeExists, currentSettings);
+    }
     await catBatch.commit();
 
-    await touchStoreLastUpdated(uid, currentSettings);
+    if (!needsSubAdminBatchTouch) {
+      await touchStoreLastUpdated(uid, currentSettings);
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -399,13 +440,22 @@ export async function saveCategoryPriceTable(
       (d) => d.data().categoryId === categoryId
     );
 
-    // 2. Delete old items in safe chunks of 400
-    for (let i = 0; i < categoryOldDocs.length; i += 400) {
+    // 2. Delete old items in safe chunks of 390 (with atomic store touch when Sub-Admin)
+    const needsSubAdminBatchTouch = isUsingSubAdminWriteKey();
+    let storeExists =
+      needsSubAdminBatchTouch && categoryOldDocs.length > 0
+        ? await checkStoreSettingsExists()
+        : true;
+    for (let i = 0; i < categoryOldDocs.length; i += 390) {
       const delBatch = writeBatch(db);
-      for (const d of categoryOldDocs.slice(i, i + 400)) {
+      for (const d of categoryOldDocs.slice(i, i + 390)) {
         delBatch.delete(d.ref);
       }
+      if (needsSubAdminBatchTouch) {
+        appendStoreTouchToBatch(delBatch, uid, storeExists, currentSettings);
+      }
       await delBatch.commit();
+      storeExists = true;
     }
 
     // 3. Update category document with rawText & itemCount
@@ -603,6 +653,7 @@ export async function quickDeletePriceItem(params: {
 
   const path = `priceItems/${item.id}`;
   try {
+    const storeExists = await checkStoreSettingsExists();
     const batch = writeBatch(db);
     batch.delete(doc(db, 'priceItems', item.id));
     batch.update(doc(db, 'categories', category.id), {
@@ -611,9 +662,8 @@ export async function quickDeletePriceItem(params: {
       updatedAt: serverTimestamp(),
       updatedBy: uid,
     });
+    appendStoreTouchToBatch(batch, uid, storeExists, currentSettings);
     await batch.commit();
-
-    await touchStoreLastUpdated(uid, currentSettings);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }

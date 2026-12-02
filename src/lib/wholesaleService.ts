@@ -13,6 +13,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import {
+  VALIDATION_LIMITS,
   WHOLESALE_LIMITS,
   WholesaleBrand,
   WholesaleItem,
@@ -20,7 +21,12 @@ import {
   WholesalePriceEntry,
   WholesaleSupplier,
 } from '../types';
-import { auth, db, handleFirestoreError, OperationType } from './firebase';
+import {
+  isUsingSubAdminWriteKey,
+  requireWriteActorId,
+} from './accessService';
+import { DEFAULT_STORE_SETTINGS } from './defaultData';
+import { db, handleFirestoreError, OperationType } from './firebase';
 import { createSafeSlugId, sanitizeUniformText } from './parser';
 import { DEFAULT_SUPPLIER_SEEDS } from './wholesaleDefaultData';
 import {
@@ -39,11 +45,35 @@ function toDateOrNull(value: unknown): Date | null {
 }
 
 function requireAdminUid(): string {
-  const uid = auth.currentUser?.uid;
-  if (!uid) {
-    throw new Error('Bạn cần đăng nhập quản trị để truy cập dữ liệu giá sỉ.');
+  return requireWriteActorId();
+}
+
+async function checkStoreSettingsExists(): Promise<boolean> {
+  const snap = await getDoc(doc(db, 'settings', 'store'));
+  return snap.exists();
+}
+
+function appendStoreTouchToBatch(
+  batch: ReturnType<typeof writeBatch>,
+  actorId: string,
+  storeExists: boolean
+): void {
+  const ref = doc(db, 'settings', 'store');
+  if (storeExists) {
+    batch.update(ref, {
+      updatedAt: serverTimestamp(),
+      updatedBy: actorId,
+    });
+  } else {
+    batch.set(ref, {
+      shopName: DEFAULT_STORE_SETTINGS.shopName.slice(0, VALIDATION_LIMITS.SHOP_NAME_MAX),
+      hotline: DEFAULT_STORE_SETTINGS.hotline.slice(0, VALIDATION_LIMITS.HOTLINE_MAX),
+      zaloFooter: DEFAULT_STORE_SETTINGS.zaloFooter.slice(0, VALIDATION_LIMITS.ZALO_FOOTER_MAX),
+      isPublic: true,
+      updatedAt: serverTimestamp(),
+      updatedBy: actorId,
+    });
   }
-  return uid;
 }
 
 /**
@@ -226,7 +256,7 @@ export async function updateWholesaleSupplierMeta(
 }
 
 export async function deleteWholesaleSupplierAndItems(supplierId: string): Promise<void> {
-  requireAdminUid();
+  const actorId = requireAdminUid();
   const path = `wholesaleSuppliers/${supplierId}`;
 
   try {
@@ -234,17 +264,26 @@ export async function deleteWholesaleSupplierAndItems(supplierId: string): Promi
       query(collection(db, 'wholesaleItems'), where('sortOrder', '>=', 0))
     );
     const docsToDelete = snap.docs.filter((d) => d.data().supplierId === supplierId);
+    const needsSubAdminBatchTouch = isUsingSubAdminWriteKey();
+    let storeExists = needsSubAdminBatchTouch ? await checkStoreSettingsExists() : true;
 
-    for (let i = 0; i < docsToDelete.length; i += 400) {
+    for (let i = 0; i < docsToDelete.length; i += 390) {
       const batch = writeBatch(db);
-      for (const itemDoc of docsToDelete.slice(i, i + 400)) {
+      for (const itemDoc of docsToDelete.slice(i, i + 390)) {
         batch.delete(itemDoc.ref);
       }
+      if (needsSubAdminBatchTouch) {
+        appendStoreTouchToBatch(batch, actorId, storeExists);
+      }
       await batch.commit();
+      storeExists = true;
     }
 
     const supBatch = writeBatch(db);
     supBatch.delete(doc(db, 'wholesaleSuppliers', supplierId));
+    if (needsSubAdminBatchTouch) {
+      appendStoreTouchToBatch(supBatch, actorId, storeExists);
+    }
     await supBatch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
@@ -279,12 +318,22 @@ export async function saveWholesaleSupplierSheetByPartType(
       return data.supplierId === supplierId && docPartType === partType;
     });
 
-    for (let i = 0; i < oldDocs.length; i += 400) {
+    const needsSubAdminBatchTouch = isUsingSubAdminWriteKey();
+    let storeExists =
+      needsSubAdminBatchTouch && oldDocs.length > 0
+        ? await checkStoreSettingsExists()
+        : true;
+
+    for (let i = 0; i < oldDocs.length; i += 390) {
       const delBatch = writeBatch(db);
-      for (const d of oldDocs.slice(i, i + 400)) {
+      for (const d of oldDocs.slice(i, i + 390)) {
         delBatch.delete(d.ref);
       }
+      if (needsSubAdminBatchTouch) {
+        appendStoreTouchToBatch(delBatch, uid, storeExists);
+      }
       await delBatch.commit();
+      storeExists = true;
     }
 
     if (partType === 'battery') {
@@ -636,6 +685,9 @@ export async function quickDeleteWholesaleItem(params: {
     allSupplierPartItems.filter((it) => it.id !== item.id).length
   );
 
+  const needsSubAdminBatchTouch = isUsingSubAdminWriteKey();
+  const storeExists = needsSubAdminBatchTouch ? await checkStoreSettingsExists() : true;
+
   const batch = writeBatch(db);
   batch.delete(doc(db, 'wholesaleItems', item.id));
 
@@ -656,6 +708,10 @@ export async function quickDeleteWholesaleItem(params: {
       updatedAt: serverTimestamp(),
       updatedBy: uid,
     });
+  }
+
+  if (needsSubAdminBatchTouch) {
+    appendStoreTouchToBatch(batch, uid, storeExists);
   }
 
   try {

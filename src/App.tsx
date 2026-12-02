@@ -8,13 +8,14 @@ import {
   ChevronRight,
   Clock,
   Copy,
+  LogOut,
   Phone,
   Search,
   ShieldCheck,
   X,
 } from 'lucide-react';
+import { AccessLockScreen } from './components/AccessLockScreen';
 import { AdminDashboard } from './components/AdminDashboard';
-import { AdminLogin } from './components/AdminLogin';
 import {
   CategoryPriceBlock,
   CompactSearchResultCard,
@@ -22,6 +23,17 @@ import {
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { QuickEditModal } from './components/QuickEditModal';
 import { WholesaleLookupView } from './components/WholesaleLookupView';
+import {
+  clearStoredPasswordSession,
+  computeSubAdminKey,
+  DEFAULT_ACCESS_SETTINGS,
+  loadStoredPasswordSession,
+  saveStoredPasswordSession,
+  setActiveSubAdminWriteKey,
+  subscribeAccessSettings,
+  validateStoredSessionAgainstConfig,
+  verifyPasswordAgainstConfig,
+} from './lib/accessService';
 import {
   clearRecentSearches,
   loadCatalogCache,
@@ -54,8 +66,10 @@ import {
   subscribeWholesaleSuppliers,
 } from './lib/wholesaleService';
 import {
+  AccessSettingsConfig,
   Category,
   PriceItem,
+  StoredPasswordSession,
   StoreSettings,
   WholesaleItem,
   WholesaleSupplier,
@@ -87,11 +101,21 @@ function formatVietnameseDateTime(date: Date | null | undefined): string {
 function PriceLookupApp() {
   const [routeIsAdmin, setRouteIsAdmin] = useState<boolean>(isAdminPath);
 
-  // Auth state
+  // Primary Admin (Google / Gmail) Auth state
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [isAuthorizedAdmin, setIsAuthorizedAdmin] = useState(false);
   const [checkingAdmin, setCheckingAdmin] = useState(false);
+
+  // 3-Tier Access Control state (Firestore access_settings/config + localStorage password session)
+  const [accessSettings, setAccessSettings] = useState<AccessSettingsConfig>(
+    DEFAULT_ACCESS_SETTINGS
+  );
+  const [accessSettingsLoaded, setAccessSettingsLoaded] = useState(false);
+  const [passwordSession, setPasswordSession] = useState<StoredPasswordSession | null>(() =>
+    loadStoredPasswordSession()
+  );
+  const [lockNotice, setLockNotice] = useState<string | null>(null);
 
   // Stale-While-Revalidate: synchronously hydrate from localStorage on first render
   const initialCache = useMemo(() => loadCatalogCache(), []);
@@ -228,8 +252,121 @@ function PriceLookupApp() {
     return () => unsubscribe();
   }, []);
 
-  // Background revalidation with live Firestore subscriptions
+  // Subscribe to store settings (needed on Lock Screen for shopName) & access_settings/config
   useEffect(() => {
+    const unsubSettings = subscribeStoreSettings(
+      (s) => setDbSettings(s),
+      (err) => setCatalogError(err)
+    );
+
+    const unsubAccess = subscribeAccessSettings(
+      (cfg) => {
+        setAccessSettings(cfg);
+        setAccessSettingsLoaded(true);
+      },
+      (err) => {
+        setAccessSettingsLoaded(true);
+        showToast(err.message || 'Không thể tải cấu hình bảo mật truy cập.');
+      }
+    );
+
+    return () => {
+      unsubSettings();
+      unsubAccess();
+    };
+  }, [showToast]);
+
+  const isPrimaryAdmin = Boolean(user && isAuthorizedAdmin);
+
+  const sessionValidation = useMemo(
+    () => validateStoredSessionAgainstConfig(passwordSession, accessSettings),
+    [passwordSession, accessSettings]
+  );
+
+  const isSubAdmin =
+    !isPrimaryAdmin &&
+    accessSettingsLoaded &&
+    passwordSession?.role === 'sub_admin' &&
+    sessionValidation.valid;
+
+  const isStaff =
+    !isPrimaryAdmin &&
+    accessSettingsLoaded &&
+    passwordSession?.role === 'staff' &&
+    sessionValidation.valid;
+
+  const canAdminister = isPrimaryAdmin || isSubAdmin;
+  const isUnlocked = isPrimaryAdmin || isSubAdmin || isStaff;
+
+  // Auto-revoke Staff / Sub-Admin session immediately when Primary Admin changes or deletes password
+  useEffect(() => {
+    let cancelled = false;
+
+    if (isPrimaryAdmin) {
+      setActiveSubAdminWriteKey(null);
+      setLockNotice(null);
+      if (passwordSession) {
+        clearStoredPasswordSession();
+        setPasswordSession(null);
+      }
+      return;
+    }
+
+    if (!accessSettingsLoaded) return;
+
+    if (!passwordSession) {
+      setActiveSubAdminWriteKey(null);
+      return;
+    }
+
+    if (!sessionValidation.valid) {
+      setActiveSubAdminWriteKey(null);
+      clearStoredPasswordSession();
+      setPasswordSession(null);
+      setEditingTarget(null);
+      if (sessionValidation.reason) {
+        setLockNotice(sessionValidation.reason);
+      }
+      if (routeIsAdmin) {
+        navigateTo(false);
+      }
+      return;
+    }
+
+    if (passwordSession.role === 'sub_admin' && sessionValidation.subAdmin) {
+      const sub = sessionValidation.subAdmin;
+      computeSubAdminKey(sub.id, sub.password).then((key) => {
+        if (!cancelled) {
+          setActiveSubAdminWriteKey(key);
+        }
+      });
+    } else {
+      setActiveSubAdminWriteKey(null);
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    isPrimaryAdmin,
+    accessSettingsLoaded,
+    passwordSession,
+    sessionValidation,
+    routeIsAdmin,
+    navigateTo,
+  ]);
+
+  // Prevent Staff from accessing /admin route directly
+  useEffect(() => {
+    if (isUnlocked && routeIsAdmin && !canAdminister) {
+      navigateTo(false);
+    }
+  }, [isUnlocked, routeIsAdmin, canAdminister, navigateTo]);
+
+  // Background revalidation with live Firestore subscriptions (ONLY after unlocked)
+  useEffect(() => {
+    if (!isUnlocked) return;
+
     let loadedCats = false;
     let loadedItems = false;
 
@@ -239,11 +376,6 @@ function PriceLookupApp() {
         setServerSynced(true);
       }
     };
-
-    const unsubSettings = subscribeStoreSettings(
-      (s) => setDbSettings(s),
-      (err) => setCatalogError(err)
-    );
 
     const unsubCats = subscribeCategories(
       (cats) => {
@@ -264,11 +396,10 @@ function PriceLookupApp() {
     );
 
     return () => {
-      unsubSettings();
       unsubCats();
       unsubItems();
     };
-  }, []);
+  }, [isUnlocked]);
 
   // Persist fresh Firestore snapshots to localStorage once synced
   useEffect(() => {
@@ -282,11 +413,10 @@ function PriceLookupApp() {
     }
   }, [serverSynced, dbSettings, dbCategories, dbItems]);
 
-  const isLoggedInAdmin = Boolean(user && isAuthorizedAdmin);
-
-  // Live Firestore subscriptions for ANDROID (wholesale) lookup — available to all users;
-  // WholesaleLookupView strictly hides cost price ("Vốn") and edit controls when !isLoggedInAdmin.
+  // Live Firestore subscriptions for ANDROID (wholesale) lookup (ONLY after unlocked)
   useEffect(() => {
+    if (!isUnlocked) return;
+
     setLoadingWholesale(true);
     let loadedSup = false;
     let loadedItems = false;
@@ -322,7 +452,7 @@ function PriceLookupApp() {
       unsubSup();
       unsubItems();
     };
-  }, [showToast]);
+  }, [isUnlocked, showToast]);
 
   // Local sample fallback ONLY when Firestore (and cache) has no categories yet
   const fallbackCatalog = useMemo(() => buildLocalFallbackCatalog(), []);
@@ -558,14 +688,62 @@ function PriceLookupApp() {
     }
   };
 
-  const handleAdminSignOut = async () => {
-    setEditingTarget(null);
-    await signOut(auth);
-    showToast('Đã đăng xuất quyền Quản trị');
+  const handleSubmitLockPassword = async (
+    enteredPassword: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const matched = verifyPasswordAgainstConfig(enteredPassword, accessSettings);
+    if (!matched) {
+      return { ok: false, error: 'Mật khẩu không đúng' };
+    }
+
+    setLockNotice(null);
+    if (matched.role === 'staff') {
+      setActiveSubAdminWriteKey(null);
+      const nextSession: StoredPasswordSession = {
+        role: 'staff',
+        password: matched.password,
+      };
+      saveStoredPasswordSession(nextSession);
+      setPasswordSession(nextSession);
+      if (routeIsAdmin) navigateTo(false);
+      showToast('Đã đăng nhập chế độ Nhân viên');
+      return { ok: true };
+    }
+
+    const writeKey = await computeSubAdminKey(
+      matched.subAdmin.id,
+      matched.subAdmin.password
+    );
+    setActiveSubAdminWriteKey(writeKey);
+    const nextSession: StoredPasswordSession = {
+      role: 'sub_admin',
+      subAdminId: matched.subAdmin.id,
+      subAdminName: matched.subAdmin.name,
+      password: matched.subAdmin.password,
+    };
+    saveStoredPasswordSession(nextSession);
+    setPasswordSession(nextSession);
+    showToast(`Đã đăng nhập Admin phụ · ${matched.subAdmin.name}`);
+    return { ok: true };
   };
 
+  const handleSignOutAll = useCallback(async () => {
+    setEditingTarget(null);
+    setActiveSubAdminWriteKey(null);
+    clearStoredPasswordSession();
+    setPasswordSession(null);
+    setLockNotice(null);
+    if (auth.currentUser) {
+      await signOut(auth);
+    }
+    if (routeIsAdmin) {
+      navigateTo(false);
+    }
+    showToast('Đã đăng xuất');
+  }, [routeIsAdmin, navigateTo, showToast]);
+
   const handleOpenQuickEdit = (item: PriceItem, category: Category) => {
-    if (!isLoggedInAdmin) return;
+    if (!canAdminister) return;
     if (!hasFirestoreData) {
       showToast('Hãy vào trang Quản trị để khởi tạo bảng giá trước khi sửa trực tiếp');
       return;
@@ -605,40 +783,63 @@ function PriceLookupApp() {
     showToast('Đã xóa dòng giá thành công');
   };
 
-  // --- ADMIN ROUTE ---
-  if (routeIsAdmin) {
-    if (!authReady || checkingAdmin) {
-      return (
-        <div className="min-h-screen bg-[#F4F6F8] flex items-center justify-center p-4">
-          <div className="text-sm font-semibold text-slate-600">
-            Đang kiểm tra phiên quản trị...
-          </div>
+  // --- GLOBAL ACCESS LOCK GATE (BLOCKS BOTH IPHONE & ANDROID UNTIL AUTHENTICATED) ---
+  if (!authReady || checkingAdmin || !accessSettingsLoaded) {
+    return (
+      <div className="min-h-screen bg-[#F1F5F9] flex items-center justify-center p-4">
+        <div className="text-sm font-semibold text-slate-600">
+          Đang kiểm tra phiên đăng nhập...
         </div>
-      );
-    }
+      </div>
+    );
+  }
 
-    if (!user || !isAuthorizedAdmin) {
-      return (
-        <AdminLogin
+  if (!isUnlocked) {
+    return (
+      <>
+        <AccessLockScreen
           shopName={activeSettings.shopName}
           currentUser={user}
           isAuthorizedAdmin={isAuthorizedAdmin}
           checkingAdmin={checkingAdmin}
-          onBackHome={() => navigateTo(false)}
+          noticeMessage={lockNotice}
+          onSubmitPassword={handleSubmitLockPassword}
         />
-      );
-    }
+        {toastMessage && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="fixed bottom-5 right-4 sm:right-6 z-50 px-4 py-2.5 rounded-xl bg-slate-900 text-white text-sm font-medium shadow-lg whitespace-nowrap max-w-[92vw] truncate"
+          >
+            {toastMessage}
+          </div>
+        )}
+      </>
+    );
+  }
+
+  // --- ADMIN ROUTE (PRIMARY ADMIN & SUB-ADMIN ONLY) ---
+  if (routeIsAdmin && canAdminister) {
+    const accessRoleLabel = isPrimaryAdmin
+      ? `Admin chính · ${user?.email ?? ''}`
+      : `Admin phụ · ${
+          (sessionValidation.valid ? sessionValidation.subAdmin?.name : undefined) ||
+          (passwordSession?.role === 'sub_admin' ? passwordSession.subAdminName : 'Quản lý')
+        }`;
 
     return (
       <>
         <AdminDashboard
-          user={user}
+          isPrimaryAdmin={isPrimaryAdmin}
+          accessRoleLabel={accessRoleLabel}
+          accessSettings={accessSettings}
           categories={dbCategories}
           wholesaleSuppliers={wholesaleSuppliers}
           settings={dbSettings}
           hasFirestoreData={hasFirestoreData}
           initialTab={adminInitialTab}
           onBackHome={() => navigateTo(false)}
+          onSignOut={handleSignOutAll}
           onNotify={showToast}
         />
         {toastMessage && (
@@ -718,27 +919,31 @@ function PriceLookupApp() {
                 );
               })()}
 
-              <button
-                type="button"
-                onClick={() =>
-                  navigateTo(true, homeMode === 'wholesale' ? 'wholesale' : 'retail')
-                }
-                aria-label="Mở trang quản trị"
-                className="inline-flex items-center gap-1 min-h-[36px] px-2 sm:px-2.5 rounded-lg text-xs sm:text-sm font-semibold text-slate-700 hover:text-blue-700 hover:bg-blue-50/70 transition-colors whitespace-nowrap shrink-0"
-              >
-                <ShieldCheck className="w-4 h-4 text-blue-600 shrink-0" />
-                <span>Quản trị</span>
-              </button>
-
-              {isLoggedInAdmin && (
+              {/* Quản trị button: strictly hidden for Nhân viên; shown for Admin phụ & Admin chính */}
+              {canAdminister && (
                 <button
                   type="button"
-                  onClick={handleAdminSignOut}
-                  className="text-xs font-medium text-slate-500 hover:text-rose-600 transition-colors whitespace-nowrap shrink-0 px-1 py-1.5"
+                  onClick={() =>
+                    navigateTo(true, homeMode === 'wholesale' ? 'wholesale' : 'retail')
+                  }
+                  aria-label="Mở trang quản trị"
+                  className="inline-flex items-center gap-1 min-h-[36px] px-2 sm:px-2.5 rounded-lg text-xs sm:text-sm font-semibold text-slate-700 hover:text-blue-700 hover:bg-blue-50/70 transition-colors whitespace-nowrap shrink-0"
                 >
-                  Đăng xuất
+                  <ShieldCheck className="w-4 h-4 text-blue-600 shrink-0" />
+                  <span>Quản trị</span>
                 </button>
               )}
+
+              {/* Universal Đăng xuất button for all 3 access tiers */}
+              <button
+                type="button"
+                onClick={handleSignOutAll}
+                aria-label="Đăng xuất tài khoản"
+                className="inline-flex items-center gap-1 min-h-[36px] px-2 rounded-lg text-xs sm:text-sm font-semibold text-slate-600 hover:text-rose-600 hover:bg-rose-50/70 transition-colors whitespace-nowrap shrink-0"
+              >
+                <LogOut className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>Đăng xuất</span>
+              </button>
             </div>
           </div>
 
@@ -787,7 +992,7 @@ function PriceLookupApp() {
             suppliers={wholesaleSuppliers}
             items={wholesaleItems}
             loading={loadingWholesale}
-            isAdmin={isLoggedInAdmin}
+            isAdmin={canAdminister}
             onNotify={showToast}
           />
         ) : !isShowingResults ? (
@@ -1073,7 +1278,7 @@ function PriceLookupApp() {
                         items={items}
                         shopName={activeSettings.shopName}
                         zaloFooter={activeSettings.zaloFooter}
-                        isAdmin={isLoggedInAdmin}
+                        isAdmin={canAdminister}
                         onQuickEdit={handleOpenQuickEdit}
                         onItemInteracted={handleItemInteracted}
                         onCopied={showToast}
@@ -1094,7 +1299,7 @@ function PriceLookupApp() {
                         items={items}
                         shopName={activeSettings.shopName}
                         zaloFooter={activeSettings.zaloFooter}
-                        isAdmin={isLoggedInAdmin}
+                        isAdmin={canAdminister}
                         onQuickEdit={handleOpenQuickEdit}
                         onItemInteracted={handleItemInteracted}
                         onCopied={showToast}
@@ -1151,7 +1356,7 @@ function PriceLookupApp() {
       </footer>
 
       {/* Admin Inline Quick Edit Modal */}
-      {isLoggedInAdmin && editingTarget && (
+      {canAdminister && editingTarget && (
         <QuickEditModal
           item={editingTarget.item}
           category={editingTarget.category}

@@ -37,6 +37,24 @@ service cloud.firestore {
       return isBootstrapAdmin() || (isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
     }
 
+    function isValidSubAdminKey(key) {
+      return key is string
+        && isValidId(key)
+        && exists(/databases/$(database)/documents/access_settings/config)
+        && key in get(/databases/$(database)/documents/access_settings/config).data.sub_admin_keys;
+    }
+
+    function isAuthorizedWriter(actorId) {
+      return (isSignedIn() && isAdmin() && actorId == request.auth.uid)
+        || isValidSubAdminKey(actorId);
+    }
+
+    function isSubAdminBatchDelete() {
+      return existsAfter(/databases/$(database)/documents/settings/store)
+        && getAfter(/databases/$(database)/documents/settings/store).data.updatedAt == request.time
+        && isValidSubAdminKey(getAfter(/databases/$(database)/documents/settings/store).data.updatedBy);
+    }
+
     // --- Validation Blueprints (Anti-Update-Gap) ---
     function isValidStoreSettings(data) {
       return data.keys().hasAll(['shopName', 'hotline', 'zaloFooter', 'isPublic', 'updatedAt', 'updatedBy'])
@@ -46,7 +64,7 @@ service cloud.firestore {
         && data.zaloFooter is string && data.zaloFooter.size() >= 0 && data.zaloFooter.size() <= 200
         && data.isPublic is bool && data.isPublic == true
         && data.updatedAt is timestamp && data.updatedAt == request.time
-        && data.updatedBy is string && isValidId(data.updatedBy) && data.updatedBy == request.auth.uid;
+        && data.updatedBy is string && isValidId(data.updatedBy);
     }
 
     function isValidCategoryColor(color) {
@@ -64,7 +82,7 @@ service cloud.firestore {
         && data.isPublic is bool && data.isPublic == true
         && data.createdAt is timestamp
         && data.updatedAt is timestamp && data.updatedAt == request.time
-        && data.updatedBy is string && isValidId(data.updatedBy) && data.updatedBy == request.auth.uid;
+        && data.updatedBy is string && isValidId(data.updatedBy);
     }
 
     function isValidPriceItem(data) {
@@ -80,7 +98,7 @@ service cloud.firestore {
         && data.isPublic is bool && data.isPublic == true
         && data.createdAt is timestamp
         && data.updatedAt is timestamp && data.updatedAt == request.time
-        && data.updatedBy is string && isValidId(data.updatedBy) && data.updatedBy == request.auth.uid;
+        && data.updatedBy is string && isValidId(data.updatedBy);
     }
 
     function isValidWholesaleBrand(brand) {
@@ -101,7 +119,7 @@ service cloud.firestore {
         && (!('batteryUpdatedAt' in data) || data.batteryUpdatedAt is timestamp)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp && data.updatedAt == request.time
-        && data.updatedBy is string && isValidId(data.updatedBy) && data.updatedBy == request.auth.uid;
+        && data.updatedBy is string && isValidId(data.updatedBy);
     }
 
     function isValidWholesaleEntry(entry) {
@@ -133,6 +151,27 @@ service cloud.firestore {
         && data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 5000
         && data.createdAt is timestamp
         && data.updatedAt is timestamp && data.updatedAt == request.time
+        && data.updatedBy is string && isValidId(data.updatedBy);
+    }
+
+    function isValidSubAdminEntry(entry) {
+      return entry is map
+        && entry.keys().hasAll(['id', 'name', 'password'])
+        && entry.keys().hasOnly(['id', 'name', 'password'])
+        && entry.id is string && isValidId(entry.id)
+        && entry.name is string && entry.name.size() >= 1 && entry.name.size() <= 60
+        && entry.password is string && entry.password.size() >= 3 && entry.password.size() <= 60;
+    }
+
+    function isValidAccessSettings(data) {
+      return data.keys().hasAll(['staff_password', 'sub_admins', 'sub_admin_keys', 'updatedAt', 'updatedBy'])
+        && data.keys().hasOnly(['staff_password', 'sub_admins', 'sub_admin_keys', 'updatedAt', 'updatedBy'])
+        && data.staff_password is string && data.staff_password.size() >= 3 && data.staff_password.size() <= 60
+        && data.sub_admins is list && data.sub_admins.size() >= 0 && data.sub_admins.size() <= 20
+        && (data.sub_admins.size() == 0 || isValidSubAdminEntry(data.sub_admins[0]))
+        && data.sub_admin_keys is list && data.sub_admin_keys.size() == data.sub_admins.size()
+        && (data.sub_admin_keys.size() == 0 || (data.sub_admin_keys[0] is string && isValidId(data.sub_admin_keys[0])))
+        && data.updatedAt is timestamp && data.updatedAt == request.time
         && data.updatedBy is string && isValidId(data.updatedBy) && data.updatedBy == request.auth.uid;
     }
 
@@ -146,6 +185,29 @@ service cloud.firestore {
         && data.createdBy is string && isValidId(data.createdBy) && data.createdBy == request.auth.uid;
     }
 
+    // --- Collection: /access_settings/{settingId} (Singleton config; Primary Admin writes only) ---
+    match /access_settings/{settingId} {
+      allow get: if isValidId(settingId) && settingId == 'config';
+      allow list: if false;
+
+      allow create: if isSignedIn()
+        && isValidId(settingId)
+        && settingId == 'config'
+        && isValidAccessSettings(incoming())
+        && isAdmin();
+
+      allow update: if isSignedIn()
+        && isValidId(settingId)
+        && settingId == 'config'
+        && isValidAccessSettings(incoming())
+        && (
+          isAdmin()
+          && incoming().diff(existing()).affectedKeys().hasOnly(['staff_password', 'sub_admins', 'sub_admin_keys', 'updatedAt', 'updatedBy'])
+        );
+
+      allow delete: if false;
+    }
+
     // --- Collection: /settings/{settingId} ---
     match /settings/{settingId} {
       allow get: if isValidId(settingId)
@@ -153,18 +215,16 @@ service cloud.firestore {
         && (resource == null || existing().isPublic == true);
       allow list: if false;
 
-      allow create: if isSignedIn()
-        && isValidId(settingId)
+      allow create: if isValidId(settingId)
         && settingId == 'store'
         && isValidStoreSettings(incoming())
-        && isAdmin();
+        && isAuthorizedWriter(incoming().updatedBy);
 
-      allow update: if isSignedIn()
-        && isValidId(settingId)
+      allow update: if isValidId(settingId)
         && settingId == 'store'
         && isValidStoreSettings(incoming())
         && (
-          isAdmin()
+          isAuthorizedWriter(incoming().updatedBy)
           && incoming().diff(existing()).affectedKeys().hasOnly(['shopName', 'hotline', 'zaloFooter', 'updatedAt', 'updatedBy'])
         );
 
@@ -176,24 +236,21 @@ service cloud.firestore {
       allow get: if isValidId(categoryId) && (resource == null || existing().isPublic == true);
       allow list: if resource.data.isPublic == true;
 
-      allow create: if isSignedIn()
-        && isValidId(categoryId)
+      allow create: if isValidId(categoryId)
         && isValidCategory(incoming())
         && incoming().createdAt == request.time
-        && isAdmin();
+        && isAuthorizedWriter(incoming().updatedBy);
 
-      allow update: if isSignedIn()
-        && isValidId(categoryId)
+      allow update: if isValidId(categoryId)
         && isValidCategory(incoming())
         && incoming().createdAt == existing().createdAt
         && (
-          isAdmin()
+          isAuthorizedWriter(incoming().updatedBy)
           && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'color', 'sortOrder', 'rawText', 'itemCount', 'updatedAt', 'updatedBy'])
         );
 
-      allow delete: if isSignedIn()
-        && isValidId(categoryId)
-        && isAdmin();
+      allow delete: if isValidId(categoryId)
+        && ((isSignedIn() && isAdmin()) || isSubAdminBatchDelete());
     }
 
     // --- Collection: /priceItems/{itemId} ---
@@ -201,78 +258,69 @@ service cloud.firestore {
       allow get: if isValidId(itemId) && (resource == null || existing().isPublic == true);
       allow list: if resource.data.isPublic == true;
 
-      allow create: if isSignedIn()
-        && isValidId(itemId)
+      allow create: if isValidId(itemId)
         && isValidPriceItem(incoming())
         && incoming().createdAt == request.time
-        && isAdmin()
+        && isAuthorizedWriter(incoming().updatedBy)
         && existsAfter(/databases/$(database)/documents/categories/$(incoming().categoryId));
 
-      allow update: if isSignedIn()
-        && isValidId(itemId)
+      allow update: if isValidId(itemId)
         && isValidPriceItem(incoming())
         && incoming().createdAt == existing().createdAt
         && incoming().categoryId == existing().categoryId
         && (
-          isAdmin()
+          isAuthorizedWriter(incoming().updatedBy)
           && incoming().diff(existing()).affectedKeys().hasOnly(['groupName', 'modelName', 'priceRaw', 'prices', 'sortOrder', 'updatedAt', 'updatedBy'])
         );
 
-      allow delete: if isSignedIn()
-        && isValidId(itemId)
-        && isAdmin();
+      allow delete: if isValidId(itemId)
+        && ((isSignedIn() && isAdmin()) || isSubAdminBatchDelete());
     }
 
-    // --- Collection: /wholesaleSuppliers/{supplierId} (Public lookup read; Admin-only writes) ---
+    // --- Collection: /wholesaleSuppliers/{supplierId} (Lookup read; Primary & Sub-Admin writes) ---
     match /wholesaleSuppliers/{supplierId} {
       allow get: if isValidId(supplierId) && (resource == null || existing().sortOrder >= 0);
       allow list: if resource.data.sortOrder >= 0;
 
-      allow create: if isSignedIn()
-        && isValidId(supplierId)
+      allow create: if isValidId(supplierId)
         && isValidWholesaleSupplier(incoming())
         && incoming().createdAt == request.time
-        && isAdmin();
+        && isAuthorizedWriter(incoming().updatedBy);
 
-      allow update: if isSignedIn()
-        && isValidId(supplierId)
+      allow update: if isValidId(supplierId)
         && isValidWholesaleSupplier(incoming())
         && incoming().createdAt == existing().createdAt
         && (
-          isAdmin()
+          isAuthorizedWriter(incoming().updatedBy)
           && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'note', 'sortOrder', 'rawText', 'itemCount', 'batteryRawText', 'batteryItemCount', 'screenUpdatedAt', 'batteryUpdatedAt', 'updatedAt', 'updatedBy'])
         );
 
-      allow delete: if isSignedIn()
-        && isValidId(supplierId)
-        && isAdmin();
+      allow delete: if isValidId(supplierId)
+        && ((isSignedIn() && isAdmin()) || isSubAdminBatchDelete());
     }
 
-    // --- Collection: /wholesaleItems/{itemId} (Public lookup read; Admin-only writes) ---
+    // --- Collection: /wholesaleItems/{itemId} (Lookup read; Primary & Sub-Admin writes) ---
     match /wholesaleItems/{itemId} {
       allow get: if isValidId(itemId) && (resource == null || existing().sortOrder >= 0);
       allow list: if resource.data.sortOrder >= 0;
 
-      allow create: if isSignedIn()
-        && isValidId(itemId)
+      allow create: if isValidId(itemId)
         && isValidWholesaleItem(incoming())
         && incoming().createdAt == request.time
-        && isAdmin()
+        && isAuthorizedWriter(incoming().updatedBy)
         && exists(/databases/$(database)/documents/wholesaleSuppliers/$(incoming().supplierId));
 
-      allow update: if isSignedIn()
-        && isValidId(itemId)
+      allow update: if isValidId(itemId)
         && isValidWholesaleItem(incoming())
         && incoming().createdAt == existing().createdAt
         && incoming().supplierId == existing().supplierId
         && (
-          isAdmin()
+          isAuthorizedWriter(incoming().updatedBy)
           && incoming().diff(existing()).affectedKeys().hasOnly(['brand', 'brands', 'primaryModel', 'displayModel', 'sharedModels', 'groupName', 'priceRaw', 'entries', 'sortOrder', 'updatedAt', 'updatedBy'])
         );
 
-      allow delete: if isSignedIn()
-        && isValidId(itemId)
-        && isAdmin();
+      allow delete: if isValidId(itemId)
+        && ((isSignedIn() && isAdmin()) || isSubAdminBatchDelete());
     }
 
     // --- Collection: /admins/{adminUid} ---

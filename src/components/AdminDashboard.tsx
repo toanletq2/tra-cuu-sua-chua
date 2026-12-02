@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { signOut, User } from 'firebase/auth';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -19,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  AccessSettingsConfig,
   CATEGORY_COLORS,
   Category,
   CategoryColor,
@@ -26,13 +26,13 @@ import {
   VALIDATION_LIMITS,
   WholesaleSupplier,
 } from '../types';
+import { AccessManagementPanel } from './AccessManagementPanel';
 import { WholesaleAdminPanel } from './WholesaleAdminPanel';
 import {
   CATEGORY_COLOR_MAP,
   getCategoryIcon,
   getCategoryTheme,
 } from '../lib/colors';
-import { auth } from '../lib/firebase';
 import {
   createCategory,
   deleteCategoryAndItems,
@@ -48,24 +48,30 @@ import {
 } from '../lib/parser';
 
 interface AdminDashboardProps {
-  user: User;
+  isPrimaryAdmin: boolean;
+  accessRoleLabel: string;
+  accessSettings: AccessSettingsConfig;
   categories: Category[];
   wholesaleSuppliers: WholesaleSupplier[];
   settings: StoreSettings | null;
   hasFirestoreData: boolean;
   initialTab?: 'retail' | 'wholesale';
   onBackHome: () => void;
+  onSignOut: () => Promise<void> | void;
   onNotify: (msg: string) => void;
 }
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
-  user,
+  isPrimaryAdmin,
+  accessRoleLabel,
+  accessSettings,
   categories,
   wholesaleSuppliers,
   settings,
   hasFirestoreData,
   initialTab = 'retail',
   onBackHome,
+  onSignOut,
   onNotify,
 }) => {
   const [activeTab, setActiveTab] = useState<'retail' | 'wholesale'>(initialTab);
@@ -327,7 +333,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   };
 
   const handleSignOut = async () => {
-    await signOut(auth);
+    await onSignOut();
   };
 
   const pasteSampleSnippet = () => {
@@ -372,8 +378,8 @@ Dòng iPhone 12 Series:
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <span className="hidden md:inline text-xs text-slate-500 truncate max-w-[200px]">
-              {user.email}
+            <span className="hidden md:inline text-xs font-medium text-slate-500 truncate max-w-[220px]">
+              {accessRoleLabel}
             </span>
             <button
               type="button"
@@ -400,6 +406,14 @@ Dòng iPhone 12 Series:
       </header>
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-5 sm:py-6 space-y-5">
+        {/* Primary Admin ONLY: 3-Tier Password & Sub-Admin Management Card */}
+        {isPrimaryAdmin && (
+          <AccessManagementPanel
+            accessSettings={accessSettings}
+            onNotify={onNotify}
+          />
+        )}
+
         {actionError && (
           <div className="p-4 rounded-[12px] bg-rose-50 border border-rose-200 text-rose-800 text-sm flex items-start justify-between gap-3">
             <div className="flex items-start gap-2.5">
