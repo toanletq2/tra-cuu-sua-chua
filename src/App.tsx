@@ -1,5 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, signOut, User } from 'firebase/auth';
+import {
+  getRedirectResult,
+  onAuthStateChanged,
+  signOut,
+  User,
+} from 'firebase/auth';
 import {
   ArrowLeft,
   ArrowLeftRight,
@@ -21,6 +26,8 @@ import {
   CompactSearchResultCard,
 } from './components/CategoryPriceBlock';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { OfflineIndicator } from './components/OfflineIndicator';
+import { PWAInstallButton } from './components/PWAInstallButton';
 import { QuickEditModal } from './components/QuickEditModal';
 import { WholesaleLookupView } from './components/WholesaleLookupView';
 import {
@@ -225,8 +232,11 @@ function PriceLookupApp() {
     []
   );
 
-  // Firebase Auth listener
+  // Firebase Auth listener (+ complete any pending iOS PWA redirect login)
   useEffect(() => {
+    getRedirectResult(auth).catch(() => {
+      // Ignore redirect-check errors; onAuthStateChanged handles signed-in state
+    });
     const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
       setUser(nextUser);
       setAuthReady(true);
@@ -859,7 +869,7 @@ function PriceLookupApp() {
   return (
     <div className="min-h-screen bg-[#F1F5F9] flex flex-col">
       {/* Compact Sticky Header + Live Search */}
-      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200/90">
+      <header className="sticky sticky-safe-top z-30 bg-white/95 backdrop-blur-md border-b border-slate-200/90">
         <div className="max-w-7xl mx-auto px-4 sm:px-6">
           {/* Single-Row Top Bar */}
           <div className="h-12 sm:h-14 flex items-center justify-between gap-2">
@@ -1341,7 +1351,7 @@ function PriceLookupApp() {
               </strong>
             </span>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <span className="font-semibold text-slate-700">
               {sanitizeUniformText(activeSettings.shopName)}
             </span>
@@ -1351,6 +1361,7 @@ function PriceLookupApp() {
                 <span className="tabular-nums">{activeSettings.hotline}</span>
               </>
             )}
+            <PWAInstallButton variant="footer" />
           </div>
         </div>
       </footer>
@@ -1371,7 +1382,7 @@ function PriceLookupApp() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-5 right-4 sm:right-6 z-50 px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs sm:text-sm font-medium shadow-lg max-w-[92vw] sm:max-w-lg leading-snug break-words"
+          className="fixed bottom-[calc(1.25rem+env(safe-area-inset-bottom,0px))] right-4 sm:right-6 z-50 px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs sm:text-sm font-medium shadow-lg max-w-[92vw] sm:max-w-lg leading-snug break-words"
         >
           {toastMessage}
         </div>
@@ -1383,7 +1394,9 @@ function PriceLookupApp() {
 export default function App() {
   return (
     <ErrorBoundary>
+      <div className="pwa-status-bar" aria-hidden="true" />
       <PriceLookupApp />
+      <OfflineIndicator />
     </ErrorBoundary>
   );
 }

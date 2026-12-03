@@ -24,6 +24,7 @@
   }
 
   html {
+    background-color: #1d4ed8;
     -webkit-tap-highlight-color: transparent;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
@@ -31,9 +32,26 @@
   }
 
   body {
-    background-color: #f4f6f8;
+    background-color: #f1f5f9;
     color: #0f172a;
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
   }
+}
+
+.pwa-status-bar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: env(safe-area-inset-top, 0px);
+  background-color: #1d4ed8;
+  z-index: 60;
+  pointer-events: none;
+}
+
+.sticky-safe-top {
+  top: env(safe-area-inset-top, 0px);
 }
 
 .tabular-nums {

@@ -358,7 +358,7 @@ Dòng iPhone 12 Series:
   return (
     <div className="min-h-screen bg-[#F4F6F8] flex flex-col">
       {/* Compact Sticky Admin Header */}
-      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200">
+      <header className="sticky sticky-safe-top z-30 bg-white/95 backdrop-blur-md border-b border-slate-200">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             <button

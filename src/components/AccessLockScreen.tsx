@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { signInWithPopup, signOut, User } from 'firebase/auth';
+import { signInWithPopup, signInWithRedirect, signOut, User } from 'firebase/auth';
 import {
   AlertCircle,
   Eye,
@@ -8,8 +8,10 @@ import {
   LogOut,
   ShieldAlert,
 } from 'lucide-react';
+import { isIOSDevice, isStandaloneDisplayMode } from '../hooks/usePWAInstall';
 import { auth, googleProvider } from '../lib/firebase';
 import { sanitizeUniformText } from '../lib/parser';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface AccessLockScreenProps {
   shopName: string;
@@ -70,14 +72,25 @@ export const AccessLockScreen: React.FC<AccessLockScreenProps> = ({
           ? String((err as { code?: string }).code)
           : '';
       if (
+        code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment' ||
+        (isIOSDevice() && isStandaloneDisplayMode() && code !== 'auth/popup-closed-by-user')
+      ) {
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        } catch {
+          setGoogleError(
+            'Không thể mở trang đăng nhập Google trong chế độ App. Vui lòng thử lại.'
+          );
+          return;
+        }
+      }
+      if (
         code === 'auth/popup-closed-by-user' ||
         code === 'auth/cancelled-popup-request'
       ) {
         setGoogleError('Bạn đã đóng cửa sổ đăng nhập Google.');
-      } else if (code === 'auth/popup-blocked') {
-        setGoogleError(
-          'Trình duyệt đang chặn cửa sổ bật lên (popup). Vui lòng cho phép popup để đăng nhập.'
-        );
       } else {
         setGoogleError('Không thể đăng nhập bằng Google. Vui lòng thử lại.');
       }
@@ -100,9 +113,11 @@ export const AccessLockScreen: React.FC<AccessLockScreenProps> = ({
       <div className="w-full max-w-[400px] bg-white rounded-2xl border border-slate-200/90 shadow-sm p-6 sm:p-7">
         {/* Compact Header */}
         <div className="text-center mb-6">
-          <div className="w-12 h-12 rounded-2xl bg-[#EFF6FF] border border-[#BFDBFE] text-[#1D4ED8] flex items-center justify-center mx-auto mb-3.5">
-            <Lock className="w-5 h-5" aria-hidden="true" />
-          </div>
+          <img
+            src="/apple-touch-icon.png"
+            alt="Logo Tra Cứu Giá TQ"
+            className="w-14 h-14 rounded-2xl shadow-sm mx-auto mb-3.5"
+          />
           <h1 className="text-xl font-extrabold text-[#0F172A] tracking-tight">
             {sanitizeUniformText(shopName)}
           </h1>
@@ -251,6 +266,11 @@ export const AccessLockScreen: React.FC<AccessLockScreenProps> = ({
             {googleError}
           </p>
         )}
+
+        {/* In-app PWA install prompt (automatically hides once opened as standalone App) */}
+        <div className="mt-4 empty:hidden">
+          <PWAInstallButton variant="lock" />
+        </div>
       </div>
     </div>
   );
