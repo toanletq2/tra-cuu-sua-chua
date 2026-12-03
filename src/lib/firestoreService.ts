@@ -91,6 +91,10 @@ export function subscribeStoreSettings(
         return;
       }
       const d = snap.data();
+      // Ignore transient local optimistic snapshot while serverTimestamp() is pending
+      if (snap.metadata.hasPendingWrites && !d.updatedAt) {
+        return;
+      }
       onData({
         shopName: String(d.shopName || DEFAULT_STORE_SETTINGS.shopName),
         hotline: String(d.hotline || ''),
@@ -195,6 +199,81 @@ export function subscribePriceItems(
       }
     }
   );
+}
+
+/**
+ * One-shot fetch of all public categories (uses getDocs instead of continuous onSnapshot).
+ */
+export async function fetchCategoriesOnce(): Promise<Category[]> {
+  const path = 'categories';
+  try {
+    const q = query(collection(db, path), where('isPublic', '==', true));
+    const snapshot = await getDocs(q);
+    const list: Category[] = snapshot.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        name: String(data.name || ''),
+        color: (data.color || 'blue') as CategoryColor,
+        sortOrder: Number(data.sortOrder ?? 0),
+        rawText: String(data.rawText || ''),
+        itemCount: Number(data.itemCount ?? 0),
+        isPublic: Boolean(data.isPublic),
+        createdAt: toDateOrNull(data.createdAt),
+        updatedAt: toDateOrNull(data.updatedAt),
+        updatedBy: data.updatedBy ? String(data.updatedBy) : undefined,
+      };
+    });
+    list.sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name, 'vi'));
+    return list;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+/**
+ * One-shot fetch of all public priceItems (uses getDocs instead of continuous onSnapshot).
+ */
+export async function fetchPriceItemsOnce(): Promise<PriceItem[]> {
+  const path = 'priceItems';
+  try {
+    const q = query(collection(db, path), where('isPublic', '==', true));
+    const snapshot = await getDocs(q);
+    const list: PriceItem[] = snapshot.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        categoryId: String(data.categoryId || ''),
+        groupName: String(data.groupName || ''),
+        modelName: String(data.modelName || ''),
+        priceRaw: String(data.priceRaw || ''),
+        prices: Array.isArray(data.prices) ? data.prices.map(String) : [],
+        sortOrder: Number(data.sortOrder ?? 0),
+        isPublic: Boolean(data.isPublic),
+        createdAt: toDateOrNull(data.createdAt),
+        updatedAt: toDateOrNull(data.updatedAt),
+        updatedBy: data.updatedBy ? String(data.updatedBy) : undefined,
+      };
+    });
+    list.sort((a, b) => a.sortOrder - b.sortOrder);
+    return list;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+/**
+ * One-shot fetch of the complete retail catalog (categories + priceItems) in parallel.
+ */
+export async function fetchRetailCatalogOnce(): Promise<{
+  categories: Category[];
+  items: PriceItem[];
+}> {
+  const [categories, items] = await Promise.all([
+    fetchCategoriesOnce(),
+    fetchPriceItemsOnce(),
+  ]);
+  return { categories, items };
 }
 
 function requireAdminUid(): string {
@@ -329,6 +408,7 @@ export async function createCategory(input: {
       updatedAt: serverTimestamp(),
       updatedBy: uid,
     });
+    await touchStoreLastUpdated(uid, null);
     return id;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
@@ -362,6 +442,7 @@ export async function updateCategoryMeta(
       updatedAt: serverTimestamp(),
       updatedBy: uid,
     });
+    await touchStoreLastUpdated(uid, null);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -555,6 +636,7 @@ export async function seedDefaultCatalogToFirestore(): Promise<void> {
 
       await batch.commit();
     }
+    await touchStoreLastUpdated(uid, null);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'categories');
   }

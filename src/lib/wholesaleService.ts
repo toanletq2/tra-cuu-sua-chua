@@ -77,6 +77,29 @@ function appendStoreTouchToBatch(
 }
 
 /**
+ * Bump /settings/store.updatedAt so all cached clients immediately detect wholesale updates.
+ */
+async function touchStoreLastUpdated(actorId: string): Promise<void> {
+  const ref = doc(db, 'settings', 'store');
+  const snap = await getDoc(ref);
+  if (snap.exists()) {
+    await updateDoc(ref, {
+      updatedAt: serverTimestamp(),
+      updatedBy: actorId,
+    });
+  } else {
+    await setDoc(ref, {
+      shopName: DEFAULT_STORE_SETTINGS.shopName.slice(0, VALIDATION_LIMITS.SHOP_NAME_MAX),
+      hotline: DEFAULT_STORE_SETTINGS.hotline.slice(0, VALIDATION_LIMITS.HOTLINE_MAX),
+      zaloFooter: DEFAULT_STORE_SETTINGS.zaloFooter.slice(0, VALIDATION_LIMITS.ZALO_FOOTER_MAX),
+      isPublic: true,
+      updatedAt: serverTimestamp(),
+      updatedBy: actorId,
+    });
+  }
+}
+
+/**
  * Subscribe to wholesaleSuppliers collection (publicly readable for customer quote lookup).
  */
 export function subscribeWholesaleSuppliers(
@@ -183,6 +206,107 @@ export function subscribeWholesaleItems(
   );
 }
 
+/**
+ * One-shot fetch of all wholesale suppliers (uses getDocs instead of continuous onSnapshot).
+ */
+export async function fetchWholesaleSuppliersOnce(): Promise<WholesaleSupplier[]> {
+  const path = 'wholesaleSuppliers';
+  try {
+    const q = query(collection(db, path), where('sortOrder', '>=', 0));
+    const snapshot = await getDocs(q);
+    const list: WholesaleSupplier[] = snapshot.docs.map((d) => {
+      const data = d.data();
+      const updatedAt = toDateOrNull(data.updatedAt);
+      return {
+        id: d.id,
+        name: String(data.name || ''),
+        note: String(data.note || ''),
+        sortOrder: Number(data.sortOrder ?? 0),
+        rawText: String(data.rawText || ''),
+        itemCount: Number(data.itemCount ?? 0),
+        batteryRawText: String(data.batteryRawText || ''),
+        batteryItemCount: Number(data.batteryItemCount ?? 0),
+        screenUpdatedAt: toDateOrNull(data.screenUpdatedAt) ?? updatedAt,
+        batteryUpdatedAt: toDateOrNull(data.batteryUpdatedAt),
+        createdAt: toDateOrNull(data.createdAt),
+        updatedAt,
+        updatedBy: data.updatedBy ? String(data.updatedBy) : undefined,
+      };
+    });
+    list.sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name, 'vi'));
+    return list;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+/**
+ * One-shot fetch of all wholesale items (uses getDocs instead of continuous onSnapshot).
+ */
+export async function fetchWholesaleItemsOnce(): Promise<WholesaleItem[]> {
+  const path = 'wholesaleItems';
+  try {
+    const q = query(collection(db, path), where('sortOrder', '>=', 0));
+    const snapshot = await getDocs(q);
+    const list: WholesaleItem[] = snapshot.docs.map((d) => {
+      const data = d.data();
+      const rawEntries = Array.isArray(data.entries) ? data.entries : [];
+      const entries: WholesalePriceEntry[] = rawEntries
+        .filter((e): e is Record<string, unknown> => Boolean(e && typeof e === 'object'))
+        .map((e) => ({
+          amount: Number(e.amount ?? 0),
+          displayPrice: String(e.displayPrice || ''),
+          label: String(e.label || ''),
+          grade: (e.grade || 'other') as WholesalePriceEntry['grade'],
+        }))
+        .filter((e) => e.amount > 0);
+
+      const partType: WholesalePartType =
+        data.partType === 'battery' ? 'battery' : 'screen';
+
+      return {
+        id: d.id,
+        supplierId: String(data.supplierId || ''),
+        partType,
+        brand: (data.brand || 'Khác') as WholesaleBrand,
+        brands: Array.isArray(data.brands)
+          ? (data.brands.map(String) as WholesaleBrand[])
+          : [(data.brand || 'Khác') as WholesaleBrand],
+        primaryModel: String(data.primaryModel || ''),
+        displayModel: String(data.displayModel || ''),
+        sharedModels: Array.isArray(data.sharedModels)
+          ? data.sharedModels.map(String)
+          : [String(data.primaryModel || '')],
+        groupName: String(data.groupName || ''),
+        priceRaw: String(data.priceRaw || ''),
+        entries,
+        sortOrder: Number(data.sortOrder ?? 0),
+        createdAt: toDateOrNull(data.createdAt),
+        updatedAt: toDateOrNull(data.updatedAt),
+        updatedBy: data.updatedBy ? String(data.updatedBy) : undefined,
+      };
+    });
+    list.sort((a, b) => a.sortOrder - b.sortOrder);
+    return list;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+/**
+ * One-shot fetch of the complete wholesale catalog (suppliers + items) in parallel.
+ */
+export async function fetchWholesaleCatalogOnce(): Promise<{
+  suppliers: WholesaleSupplier[];
+  items: WholesaleItem[];
+}> {
+  const [suppliers, items] = await Promise.all([
+    fetchWholesaleSuppliersOnce(),
+    fetchWholesaleItemsOnce(),
+  ]);
+  return { suppliers, items };
+}
+
 export async function createWholesaleSupplier(input: {
   name: string;
   note: string;
@@ -215,6 +339,7 @@ export async function createWholesaleSupplier(input: {
       updatedAt: serverTimestamp(),
       updatedBy: uid,
     });
+    await touchStoreLastUpdated(uid);
     return id;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
@@ -250,6 +375,7 @@ export async function updateWholesaleSupplierMeta(
       updatedAt: serverTimestamp(),
       updatedBy: uid,
     });
+    await touchStoreLastUpdated(uid);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -285,6 +411,9 @@ export async function deleteWholesaleSupplierAndItems(supplierId: string): Promi
       appendStoreTouchToBatch(supBatch, actorId, storeExists);
     }
     await supBatch.commit();
+    if (!needsSubAdminBatchTouch) {
+      await touchStoreLastUpdated(actorId);
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -382,6 +511,7 @@ export async function saveWholesaleSupplierSheetByPartType(
       await createBatch.commit();
     }
 
+    await touchStoreLastUpdated(uid);
     return { savedCount: parsed.items.length };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -489,6 +619,7 @@ export async function seedDefaultWholesaleSuppliers(): Promise<void> {
       }
     }
   }
+  await touchStoreLastUpdated(uid);
 }
 
 /**
@@ -603,6 +734,7 @@ export async function quickUpsertWholesaleItem(params: {
 
     try {
       await batch.commit();
+      await touchStoreLastUpdated(uid);
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `wholesaleItems/${existingItem.id}`);
     }
@@ -657,6 +789,7 @@ export async function quickUpsertWholesaleItem(params: {
 
   try {
     await batch.commit();
+    await touchStoreLastUpdated(uid);
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `wholesaleItems/${newItemId}`);
   }
@@ -716,6 +849,9 @@ export async function quickDeleteWholesaleItem(params: {
 
   try {
     await batch.commit();
+    if (!needsSubAdminBatchTouch) {
+      await touchStoreLastUpdated(uid);
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `wholesaleItems/${item.id}`);
   }

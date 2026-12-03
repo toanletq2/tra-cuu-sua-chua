@@ -1,6 +1,13 @@
-import { Category, PriceItem, StoreSettings } from '../types';
+import {
+  Category,
+  PriceItem,
+  StoreSettings,
+  WholesaleItem,
+  WholesaleSupplier,
+} from '../types';
 
 const CACHE_KEY = 'pricecheck_catalog_cache_v1';
+const WHOLESALE_CACHE_KEY = 'pricecheck_wholesale_cache_v1';
 
 interface SerializedCatalogCache {
   settings: (Omit<StoreSettings, 'updatedAt'> & { updatedAt: string | null }) | null;
@@ -16,6 +23,7 @@ interface SerializedCatalogCache {
       updatedAt?: string | null;
     }
   >;
+  syncedVersionMs?: number | null;
   cachedAt: number;
 }
 
@@ -23,6 +31,36 @@ export interface HydratedCatalogCache {
   settings: StoreSettings | null;
   categories: Category[];
   items: PriceItem[];
+  syncedVersionMs: number | null;
+  cachedAt: number;
+}
+
+interface SerializedWholesaleCache {
+  suppliers: Array<
+    Omit<
+      WholesaleSupplier,
+      'screenUpdatedAt' | 'batteryUpdatedAt' | 'createdAt' | 'updatedAt'
+    > & {
+      screenUpdatedAt?: string | null;
+      batteryUpdatedAt?: string | null;
+      createdAt?: string | null;
+      updatedAt?: string | null;
+    }
+  >;
+  items: Array<
+    Omit<WholesaleItem, 'createdAt' | 'updatedAt'> & {
+      createdAt?: string | null;
+      updatedAt?: string | null;
+    }
+  >;
+  syncedVersionMs?: number | null;
+  cachedAt: number;
+}
+
+export interface HydratedWholesaleCache {
+  suppliers: WholesaleSupplier[];
+  items: WholesaleItem[];
+  syncedVersionMs: number | null;
   cachedAt: number;
 }
 
@@ -40,7 +78,23 @@ function serializeDate(val: Date | null | undefined): string | null {
 }
 
 /**
- * Synchronously read cached catalog from localStorage for instant Stale-While-Revalidate startup.
+ * Returns true only when local cache was synced against the exact same server version timestamp.
+ * Any Admin/Sub-Admin price update bumps settings/store.updatedAt, immediately invalidating stale caches.
+ */
+export function isCacheVersionFresh(
+  syncedVersionMs: number | null,
+  serverVersionMs: number | null
+): boolean {
+  return (
+    typeof syncedVersionMs === 'number' &&
+    typeof serverVersionMs === 'number' &&
+    syncedVersionMs > 0 &&
+    syncedVersionMs === serverVersionMs
+  );
+}
+
+/**
+ * Synchronously read cached retail catalog from localStorage for instant zero-read startup.
  */
 export function loadCatalogCache(): HydratedCatalogCache | null {
   if (typeof window === 'undefined') return null;
@@ -51,6 +105,11 @@ export function loadCatalogCache(): HydratedCatalogCache | null {
     if (!parsed || !Array.isArray(parsed.categories) || !Array.isArray(parsed.items)) {
       return null;
     }
+
+    const syncedVersionMs =
+      typeof parsed.syncedVersionMs === 'number' && Number.isFinite(parsed.syncedVersionMs)
+        ? parsed.syncedVersionMs
+        : null;
 
     return {
       settings: parsed.settings
@@ -69,6 +128,7 @@ export function loadCatalogCache(): HydratedCatalogCache | null {
         createdAt: reviveDate(it.createdAt),
         updatedAt: reviveDate(it.updatedAt),
       })),
+      syncedVersionMs,
       cachedAt: Number(parsed.cachedAt) || 0,
     };
   } catch {
@@ -77,12 +137,13 @@ export function loadCatalogCache(): HydratedCatalogCache | null {
 }
 
 /**
- * Persist latest Firestore catalog snapshot to localStorage in the background.
+ * Persist latest Firestore retail catalog snapshot + server version timestamp to localStorage.
  */
 export function saveCatalogCache(data: {
   settings: StoreSettings | null;
   categories: Category[];
   items: PriceItem[];
+  syncedVersionMs?: number | null;
 }): void {
   if (typeof window === 'undefined') return;
   try {
@@ -103,9 +164,87 @@ export function saveCatalogCache(data: {
         createdAt: serializeDate(it.createdAt),
         updatedAt: serializeDate(it.updatedAt),
       })),
+      syncedVersionMs:
+        typeof data.syncedVersionMs === 'number' && Number.isFinite(data.syncedVersionMs)
+          ? data.syncedVersionMs
+          : null,
       cachedAt: Date.now(),
     };
     window.localStorage.setItem(CACHE_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota or private-mode errors safely
+  }
+}
+
+/**
+ * Synchronously read cached wholesale (ANDROID) suppliers & items from localStorage.
+ */
+export function loadWholesaleCache(): HydratedWholesaleCache | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(WHOLESALE_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as SerializedWholesaleCache;
+    if (!parsed || !Array.isArray(parsed.suppliers) || !Array.isArray(parsed.items)) {
+      return null;
+    }
+
+    const syncedVersionMs =
+      typeof parsed.syncedVersionMs === 'number' && Number.isFinite(parsed.syncedVersionMs)
+        ? parsed.syncedVersionMs
+        : null;
+
+    return {
+      suppliers: parsed.suppliers.map((s) => ({
+        ...s,
+        screenUpdatedAt: reviveDate(s.screenUpdatedAt),
+        batteryUpdatedAt: reviveDate(s.batteryUpdatedAt),
+        createdAt: reviveDate(s.createdAt),
+        updatedAt: reviveDate(s.updatedAt),
+      })),
+      items: parsed.items.map((it) => ({
+        ...it,
+        createdAt: reviveDate(it.createdAt),
+        updatedAt: reviveDate(it.updatedAt),
+      })),
+      syncedVersionMs,
+      cachedAt: Number(parsed.cachedAt) || 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Persist latest Firestore wholesale snapshot + server version timestamp to localStorage.
+ */
+export function saveWholesaleCache(data: {
+  suppliers: WholesaleSupplier[];
+  items: WholesaleItem[];
+  syncedVersionMs?: number | null;
+}): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const payload: SerializedWholesaleCache = {
+      suppliers: data.suppliers.map((s) => ({
+        ...s,
+        screenUpdatedAt: serializeDate(s.screenUpdatedAt),
+        batteryUpdatedAt: serializeDate(s.batteryUpdatedAt),
+        createdAt: serializeDate(s.createdAt),
+        updatedAt: serializeDate(s.updatedAt),
+      })),
+      items: data.items.map((it) => ({
+        ...it,
+        createdAt: serializeDate(it.createdAt),
+        updatedAt: serializeDate(it.updatedAt),
+      })),
+      syncedVersionMs:
+        typeof data.syncedVersionMs === 'number' && Number.isFinite(data.syncedVersionMs)
+          ? data.syncedVersionMs
+          : null,
+      cachedAt: Date.now(),
+    };
+    window.localStorage.setItem(WHOLESALE_CACHE_KEY, JSON.stringify(payload));
   } catch {
     // Ignore storage quota or private-mode errors safely
   }

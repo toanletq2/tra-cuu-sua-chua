@@ -43,10 +43,13 @@ import {
 } from './lib/accessService';
 import {
   clearRecentSearches,
+  isCacheVersionFresh,
   loadCatalogCache,
   loadRecentSearches,
+  loadWholesaleCache,
   saveCatalogCache,
   saveRecentSearchTerm,
+  saveWholesaleCache,
 } from './lib/cache';
 import { getCategoryIcon, getCategoryTheme } from './lib/colors';
 import {
@@ -56,10 +59,9 @@ import {
 import { auth } from './lib/firebase';
 import {
   checkIsAdminUser,
+  fetchRetailCatalogOnce,
   quickDeletePriceItem,
   quickUpdatePriceItem,
-  subscribeCategories,
-  subscribePriceItems,
   subscribeStoreSettings,
 } from './lib/firestoreService';
 import {
@@ -68,10 +70,7 @@ import {
   sanitizeUniformText,
   searchPriceItems,
 } from './lib/parser';
-import {
-  subscribeWholesaleItems,
-  subscribeWholesaleSuppliers,
-} from './lib/wholesaleService';
+import { fetchWholesaleCatalogOnce } from './lib/wholesaleService';
 import {
   AccessSettingsConfig,
   Category,
@@ -124,11 +123,13 @@ function PriceLookupApp() {
   );
   const [lockNotice, setLockNotice] = useState<string | null>(null);
 
-  // Stale-While-Revalidate: synchronously hydrate from localStorage on first render
+  // Zero-read startup: synchronously hydrate retail & wholesale caches from localStorage
   const initialCache = useMemo(() => loadCatalogCache(), []);
+  const initialWholesaleCache = useMemo(() => loadWholesaleCache(), []);
   const [dbSettings, setDbSettings] = useState<StoreSettings | null>(
     () => initialCache?.settings ?? null
   );
+  const [storeSettingsLoaded, setStoreSettingsLoaded] = useState(false);
   const [dbCategories, setDbCategories] = useState<Category[]>(
     () => initialCache?.categories ?? []
   );
@@ -138,7 +139,6 @@ function PriceLookupApp() {
   const [loadingCatalog, setLoadingCatalog] = useState<boolean>(
     () => !(initialCache && initialCache.categories.length > 0)
   );
-  const [serverSynced, setServerSynced] = useState(false);
   const [catalogError, setCatalogError] = useState<Error | null>(null);
 
   // Search-First state: activeCategoryId === null & empty query shows landing grid (not full list)
@@ -159,17 +159,36 @@ function PriceLookupApp() {
     category: Category;
   } | null>(null);
 
-  // IPHONE (retail) ⇄ ANDROID (wholesale) lookup mode (accessible to all users; cost & edit gated behind isLoggedInAdmin)
+  // IPHONE (retail) ⇄ ANDROID (wholesale) lookup mode (lazy-loaded + version-cached)
   const [homeMode, setHomeMode] = useState<'retail' | 'wholesale'>('retail');
   const [adminInitialTab, setAdminInitialTab] = useState<'retail' | 'wholesale'>('retail');
-  const [wholesaleSuppliers, setWholesaleSuppliers] = useState<WholesaleSupplier[]>([]);
-  const [wholesaleItems, setWholesaleItems] = useState<WholesaleItem[]>([]);
-  const [loadingWholesale, setLoadingWholesale] = useState<boolean>(true);
+  const [wholesaleSuppliers, setWholesaleSuppliers] = useState<WholesaleSupplier[]>(
+    () => initialWholesaleCache?.suppliers ?? []
+  );
+  const [wholesaleItems, setWholesaleItems] = useState<WholesaleItem[]>(
+    () => initialWholesaleCache?.items ?? []
+  );
+  const [loadingWholesale, setLoadingWholesale] = useState<boolean>(
+    () => !(initialWholesaleCache && initialWholesaleCache.suppliers.length > 0)
+  );
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const toastTimerRef = useRef<number | null>(null);
   // Tracks queries already recorded (e.g. via Enter or Copy) to prevent duplicate idle recording
   const recordedQueryRef = useRef<string>('');
+  // Version refs track which settings/store.updatedAt timestamp each cache was synced against
+  const dbSettingsRef = useRef<StoreSettings | null>(dbSettings);
+  dbSettingsRef.current = dbSettings;
+  const wholesaleSuppliersCountRef = useRef<number>(wholesaleSuppliers.length);
+  wholesaleSuppliersCountRef.current = wholesaleSuppliers.length;
+  const retailSyncedVersionRef = useRef<number | null>(
+    initialCache?.syncedVersionMs ?? null
+  );
+  const retailFetchedNullOnceRef = useRef<boolean>(false);
+  const wholesaleSyncedVersionRef = useRef<number | null>(
+    initialWholesaleCache?.syncedVersionMs ?? null
+  );
+  const wholesaleFetchedNullOnceRef = useRef<boolean>(false);
 
   if (catalogError) {
     throw catalogError;
@@ -262,11 +281,17 @@ function PriceLookupApp() {
     return () => unsubscribe();
   }, []);
 
-  // Subscribe to store settings (needed on Lock Screen for shopName) & access_settings/config
+  // Keep ONLY 2 lightweight live listeners: settings/store (version beacon) & access_settings/config (instant revocation)
   useEffect(() => {
     const unsubSettings = subscribeStoreSettings(
-      (s) => setDbSettings(s),
-      (err) => setCatalogError(err)
+      (s) => {
+        setDbSettings(s);
+        setStoreSettingsLoaded(true);
+      },
+      (err) => {
+        setStoreSettingsLoaded(true);
+        setCatalogError(err);
+      }
     );
 
     const unsubAccess = subscribeAccessSettings(
@@ -373,96 +398,108 @@ function PriceLookupApp() {
     }
   }, [isUnlocked, routeIsAdmin, canAdminister, navigateTo]);
 
-  // Background revalidation with live Firestore subscriptions (ONLY after unlocked)
+  const serverVersionMs = dbSettings?.updatedAt
+    ? dbSettings.updatedAt.getTime()
+    : null;
+
+  // Version-synced Retail (IPHONE) fetch:
+  // Skips Firestore reads completely (0 reads) whenever local cache matches settings/store.updatedAt.
   useEffect(() => {
-    if (!isUnlocked) return;
+    if (!isUnlocked || !storeSettingsLoaded) return;
 
-    let loadedCats = false;
-    let loadedItems = false;
-
-    const markLoaded = () => {
-      if (loadedCats && loadedItems) {
-        setLoadingCatalog(false);
-        setServerSynced(true);
-      }
-    };
-
-    const unsubCats = subscribeCategories(
-      (cats) => {
-        setDbCategories(cats);
-        loadedCats = true;
-        markLoaded();
-      },
-      (err) => setCatalogError(err)
-    );
-
-    const unsubItems = subscribePriceItems(
-      (items) => {
-        setDbItems(items);
-        loadedItems = true;
-        markLoaded();
-      },
-      (err) => setCatalogError(err)
-    );
-
-    return () => {
-      unsubCats();
-      unsubItems();
-    };
-  }, [isUnlocked]);
-
-  // Persist fresh Firestore snapshots to localStorage once synced
-  useEffect(() => {
-    if (!serverSynced) return;
-    if (dbCategories.length > 0) {
-      saveCatalogCache({
-        settings: dbSettings,
-        categories: dbCategories,
-        items: dbItems,
-      });
+    if (isCacheVersionFresh(retailSyncedVersionRef.current, serverVersionMs)) {
+      setLoadingCatalog(false);
+      return;
     }
-  }, [serverSynced, dbSettings, dbCategories, dbItems]);
 
-  // Live Firestore subscriptions for ANDROID (wholesale) lookup (ONLY after unlocked)
-  useEffect(() => {
-    if (!isUnlocked) return;
+    if (serverVersionMs === null && retailFetchedNullOnceRef.current) {
+      setLoadingCatalog(false);
+      return;
+    }
 
-    setLoadingWholesale(true);
-    let loadedSup = false;
-    let loadedItems = false;
-    const markReady = () => {
-      if (loadedSup && loadedItems) setLoadingWholesale(false);
-    };
+    let cancelled = false;
 
-    const unsubSup = subscribeWholesaleSuppliers(
-      (list) => {
-        setWholesaleSuppliers(list);
-        loadedSup = true;
-        markReady();
-      },
-      (err) => {
-        setLoadingWholesale(false);
-        showToast(err.message || 'Không thể tải danh sách nhà cung cấp.');
-      }
-    );
-
-    const unsubItems = subscribeWholesaleItems(
-      (list) => {
-        setWholesaleItems(list);
-        loadedItems = true;
-        markReady();
-      },
-      (err) => {
-        setLoadingWholesale(false);
-        showToast(err.message || 'Không thể tải dữ liệu bảng giá màn hình.');
-      }
-    );
+    fetchRetailCatalogOnce()
+      .then(({ categories, items }) => {
+        if (cancelled) return;
+        setDbCategories(categories);
+        setDbItems(items);
+        setLoadingCatalog(false);
+        retailSyncedVersionRef.current = serverVersionMs;
+        if (serverVersionMs === null) {
+          retailFetchedNullOnceRef.current = true;
+        }
+        saveCatalogCache({
+          settings: dbSettingsRef.current,
+          categories,
+          items,
+          syncedVersionMs: serverVersionMs,
+        });
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setLoadingCatalog(false);
+        setCatalogError(err instanceof Error ? err : new Error(String(err)));
+      });
 
     return () => {
-      unsubSup();
-      unsubItems();
+      cancelled = true;
     };
-  }, [isUnlocked, showToast]);
+  }, [isUnlocked, storeSettingsLoaded, serverVersionMs]);
+
+  const needsWholesaleData = homeMode === 'wholesale' || routeIsAdmin;
+
+  // Lazy + version-synced Wholesale (ANDROID) fetch:
+  // 1) Never queries wholesale collections while user stays on IPHONE tab.
+  // 2) When switching to ANDROID or Admin, skips Firestore reads if local cache matches settings/store.updatedAt.
+  useEffect(() => {
+    if (!isUnlocked || !storeSettingsLoaded || !needsWholesaleData) return;
+
+    if (isCacheVersionFresh(wholesaleSyncedVersionRef.current, serverVersionMs)) {
+      setLoadingWholesale(false);
+      return;
+    }
+
+    if (serverVersionMs === null && wholesaleFetchedNullOnceRef.current) {
+      setLoadingWholesale(false);
+      return;
+    }
+
+    let cancelled = false;
+    if (wholesaleSuppliersCountRef.current === 0) {
+      setLoadingWholesale(true);
+    }
+
+    fetchWholesaleCatalogOnce()
+      .then(({ suppliers, items }) => {
+        if (cancelled) return;
+        setWholesaleSuppliers(suppliers);
+        setWholesaleItems(items);
+        setLoadingWholesale(false);
+        wholesaleSyncedVersionRef.current = serverVersionMs;
+        if (serverVersionMs === null) {
+          wholesaleFetchedNullOnceRef.current = true;
+        }
+        saveWholesaleCache({
+          suppliers,
+          items,
+          syncedVersionMs: serverVersionMs,
+        });
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setLoadingWholesale(false);
+        showToast(
+          err instanceof Error
+            ? err.message
+            : 'Không thể tải dữ liệu bảng giá màn hình.'
+        );
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isUnlocked, storeSettingsLoaded, needsWholesaleData, serverVersionMs, showToast]);
 
   // Local sample fallback ONLY when Firestore (and cache) has no categories yet
   const fallbackCatalog = useMemo(() => buildLocalFallbackCatalog(), []);
@@ -1354,6 +1391,9 @@ function PriceLookupApp() {
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-semibold text-slate-700">
               {sanitizeUniformText(activeSettings.shopName)}
+            </span>
+            <span className="text-[11px] font-semibold text-slate-500 bg-slate-100 border border-slate-200/80 px-1.5 py-0.5 rounded">
+              Ver 1.0
             </span>
             {activeSettings.hotline && (
               <>
