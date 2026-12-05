@@ -13,6 +13,8 @@ import {
   ChevronRight,
   Clock,
   Copy,
+  LayoutGrid,
+  List,
   LogOut,
   Phone,
   Search,
@@ -84,6 +86,19 @@ import {
 const SEARCH_PAGE_SIZE = 30;
 const DEBOUNCE_MS = 150;
 const HISTORY_IDLE_SAVE_MS = 1500;
+const CATEGORY_VIEW_MODE_KEY = 'pricecheck_category_view_mode_v1';
+
+type CategoryViewMode = 'list' | 'grid';
+
+function loadCategoryViewMode(): CategoryViewMode {
+  if (typeof window === 'undefined') return 'list';
+  try {
+    const saved = window.localStorage.getItem(CATEGORY_VIEW_MODE_KEY);
+    return saved === 'grid' || saved === 'list' ? saved : 'list';
+  } catch {
+    return 'list';
+  }
+}
 
 function isAdminPath(): boolean {
   if (typeof window === 'undefined') return false;
@@ -141,7 +156,10 @@ function PriceLookupApp() {
   );
   const [catalogError, setCatalogError] = useState<Error | null>(null);
 
-  // Search-First state: activeCategoryId === null & empty query shows landing grid (not full list)
+  // Search-First state: activeCategoryId === null & empty query shows landing grid/list (not full list)
+  const [categoryViewMode, setCategoryViewMode] = useState<CategoryViewMode>(() =>
+    loadCategoryViewMode()
+  );
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [activeCategoryId, setActiveCategoryId] = useState<string | null>(null);
@@ -149,6 +167,17 @@ function PriceLookupApp() {
   const [recentSearches, setRecentSearches] = useState<string[]>(() =>
     loadRecentSearches()
   );
+
+  const handleChangeCategoryViewMode = useCallback((mode: CategoryViewMode) => {
+    setCategoryViewMode(mode);
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem(CATEGORY_VIEW_MODE_KEY, mode);
+      } catch {
+        // Ignore storage errors
+      }
+    }
+  }, []);
 
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [copiedCombined, setCopiedCombined] = useState(false);
@@ -917,7 +946,7 @@ function PriceLookupApp() {
                 setHomeMode('retail');
                 handleReturnToLanding();
               }}
-              className="text-base sm:text-xl font-extrabold tracking-tight text-slate-900 truncate min-w-0"
+              className="text-[17px] sm:text-xl font-bold tracking-tight text-slate-900 truncate min-w-0"
             >
               {sanitizeUniformText(activeSettings.shopName)}
             </a>
@@ -1075,31 +1104,125 @@ function PriceLookupApp() {
               </section>
             )}
 
-            {/* Large Category Cards Grid */}
+            {/* Service Categories Section with List / Grid Display Switcher */}
             <section aria-label="Danh mục dịch vụ sửa chữa">
-              <div className="flex items-baseline justify-between gap-2 mb-3">
-                <h1 className="text-sm sm:text-base font-extrabold text-slate-900">
-                  Chọn danh mục dịch vụ
-                </h1>
-                <span className="text-xs font-medium text-slate-500 tabular-nums">
-                  {activeCategories.length} danh mục · {activeItems.length} mức giá
-                </span>
+              <div className="flex items-center justify-between gap-2 mb-3">
+                <div className="min-w-0">
+                  <h1 className="text-[16px] sm:text-lg font-bold text-slate-900 leading-tight">
+                    Danh mục dịch vụ
+                  </h1>
+                  <p className="text-[12px] sm:text-[13px] font-medium text-slate-500 tabular-nums mt-0.5">
+                    {activeCategories.length} danh mục · {activeItems.length} mức giá
+                  </p>
+                </div>
+
+                {/* Compact Segmented List / Grid Switcher */}
+                <div
+                  role="group"
+                  aria-label="Kiểu hiển thị danh mục"
+                  className="inline-flex items-center p-0.5 rounded-lg bg-slate-200/80 border border-slate-200 shrink-0"
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleChangeCategoryViewMode('list')}
+                    aria-pressed={categoryViewMode === 'list'}
+                    className={`inline-flex items-center gap-1.5 min-h-[34px] px-2.5 rounded-md text-[13px] font-semibold transition-all whitespace-nowrap ${
+                      categoryViewMode === 'list'
+                        ? 'bg-white text-blue-700 shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <List className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>Danh sách</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleChangeCategoryViewMode('grid')}
+                    aria-pressed={categoryViewMode === 'grid'}
+                    className={`inline-flex items-center gap-1.5 min-h-[34px] px-2.5 rounded-md text-[13px] font-semibold transition-all whitespace-nowrap ${
+                      categoryViewMode === 'grid'
+                        ? 'bg-white text-blue-700 shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <LayoutGrid className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>Lưới</span>
+                  </button>
+                </div>
               </div>
 
               {loadingCatalog ? (
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 sm:gap-4">
-                  {Array.from({ length: 6 }).map((_, i) => (
-                    <div
-                      key={i}
-                      className="bg-white rounded-[12px] border border-slate-200/85 border-l-4 border-l-slate-300 p-4 space-y-3 animate-pulse"
-                    >
-                      <div className="w-10 h-10 rounded-xl bg-slate-100" />
-                      <div className="h-5 w-24 bg-slate-100 rounded" />
-                      <div className="h-3.5 w-16 bg-slate-100 rounded" />
-                    </div>
-                  ))}
+                categoryViewMode === 'list' ? (
+                  <div className="bg-white rounded-xl border border-slate-200/85 divide-y divide-slate-100 overflow-hidden shadow-xs">
+                    {Array.from({ length: 6 }).map((_, i) => (
+                      <div
+                        key={i}
+                        className="px-4 py-3.5 flex items-center justify-between gap-3 animate-pulse"
+                      >
+                        <div className="flex items-center gap-3.5">
+                          <div className="w-10 h-10 rounded-xl bg-slate-100" />
+                          <div className="h-5 w-36 bg-slate-100 rounded" />
+                        </div>
+                        <div className="h-4 w-16 bg-slate-100 rounded" />
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 sm:gap-4">
+                    {Array.from({ length: 6 }).map((_, i) => (
+                      <div
+                        key={i}
+                        className="bg-white rounded-[12px] border border-slate-200/85 border-l-4 border-l-slate-300 p-4 space-y-3 animate-pulse"
+                      >
+                        <div className="w-10 h-10 rounded-xl bg-slate-100" />
+                        <div className="h-5 w-24 bg-slate-100 rounded" />
+                        <div className="h-3.5 w-16 bg-slate-100 rounded" />
+                      </div>
+                    ))}
+                  </div>
+                )
+              ) : categoryViewMode === 'list' ? (
+                /* Clean KiotViet-Style List View: Large crisp title, generous row height, zero visual clutter */
+                <div className="bg-white rounded-xl border border-slate-200/85 shadow-[0_1px_2px_rgba(15,23,42,0.04)] overflow-hidden divide-y divide-slate-100">
+                  {activeCategories.map((cat) => {
+                    const theme = getCategoryTheme(cat.color);
+                    const Icon = getCategoryIcon(cat.name);
+                    const count = totalCountByCategory.get(cat.id) ?? cat.itemCount ?? 0;
+
+                    return (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        onClick={() => setActiveCategoryId(cat.id)}
+                        className="group w-full min-h-[62px] px-3.5 sm:px-4 py-3 text-left flex items-center justify-between gap-3 hover:bg-blue-50/40 active:bg-blue-50/70 transition-colors"
+                      >
+                        <div className="flex items-center gap-3.5 min-w-0 flex-1">
+                          <span
+                            className={`w-10 h-10 rounded-xl ${theme.iconBg} ${theme.iconText} flex items-center justify-center shrink-0`}
+                            aria-hidden="true"
+                          >
+                            <Icon className="w-5 h-5" />
+                          </span>
+                          <span className="text-[17px] sm:text-lg font-bold text-slate-900 leading-snug truncate">
+                            {sanitizeUniformText(cat.name)}
+                          </span>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="text-[13px] sm:text-sm font-semibold text-slate-500 tabular-nums whitespace-nowrap">
+                            {count} dòng
+                          </span>
+                          <ChevronRight
+                            className="w-5 h-5 text-slate-300 group-hover:text-blue-600 transition-colors shrink-0"
+                            aria-hidden="true"
+                          />
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
               ) : (
+                /* Classic 2-Column / 3-Column Card Grid View */
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 sm:gap-4">
                   {activeCategories.map((cat) => {
                     const theme = getCategoryTheme(cat.color);
@@ -1124,10 +1247,10 @@ function PriceLookupApp() {
                         </div>
 
                         <div className="mt-3">
-                          <div className="text-[15px] sm:text-base font-extrabold text-slate-900 leading-snug">
+                          <div className="text-[16px] sm:text-[17px] font-bold text-slate-900 leading-snug">
                             {sanitizeUniformText(cat.name)}
                           </div>
-                          <div className="text-xs font-semibold text-slate-500 tabular-nums mt-0.5">
+                          <div className="text-[13px] font-semibold text-slate-500 tabular-nums mt-0.5">
                             {count} dòng máy
                           </div>
                         </div>

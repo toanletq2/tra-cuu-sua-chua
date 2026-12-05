@@ -132,13 +132,13 @@ export const CompactSearchResultCard: React.FC<CompactSearchResultCardProps> = (
           >
             <div className="flex items-center gap-1.5 min-w-0">
               <Icon className="w-4 h-4 text-white shrink-0" aria-hidden="true" />
-              <h3 className="text-[13px] sm:text-sm font-bold tracking-wide uppercase text-white truncate">
+              <h3 className="text-sm sm:text-[15px] font-bold uppercase text-white truncate">
                 {cleanCategoryName}
               </h3>
             </div>
 
             {baseModel && (
-              <span className="bg-white/20 text-white text-xs font-medium px-2.5 py-0.5 rounded-full truncate max-w-[55%] shrink-0">
+              <span className="bg-white/20 text-white text-[13px] font-semibold px-2.5 py-0.5 rounded-full truncate max-w-[55%] shrink-0">
                 {baseModel}
               </span>
             )}
@@ -177,7 +177,7 @@ export const CompactSearchResultCard: React.FC<CompactSearchResultCardProps> = (
                             type="button"
                             onClick={() => handleCopy(item, cleanPrice)}
                             title={`Bấm để copy mức giá ${cleanPrice}`}
-                            className={`inline-flex items-center px-3 py-1 rounded-lg border text-[15px] sm:text-base font-bold tabular-nums transition-colors active:scale-[0.97] whitespace-nowrap ${
+                            className={`inline-flex items-center px-3 py-1 rounded-lg border text-[16px] sm:text-[17px] font-bold tabular-nums transition-colors active:scale-[0.97] whitespace-nowrap ${
                               isTierCopied
                                 ? 'bg-emerald-50 border-emerald-300 text-emerald-700'
                                 : 'bg-[#EFF6FF] border-[#BFDBFE] text-[#1D4ED8] hover:bg-blue-100/80 hover:border-blue-300'
@@ -331,12 +331,12 @@ export const CategoryPriceBlock: React.FC<CategoryPriceBlockProps> = ({
                   <button
                     type="button"
                     onClick={() => onItemInteracted?.(item)}
-                    className="text-left text-[15px] sm:text-base font-bold text-[#0F172A] leading-snug hover:text-blue-700 transition-colors"
+                    className="text-left text-[16px] sm:text-[17px] font-bold text-[#0F172A] leading-snug hover:text-blue-700 transition-colors"
                   >
                     {cleaned.baseModel}
                   </button>
                   {cleaned.note && (
-                    <span className="text-xs text-gray-500">{cleaned.note}</span>
+                    <span className="text-[13px] text-gray-500">{cleaned.note}</span>
                   )}
                 </div>
 
@@ -351,7 +351,7 @@ export const CategoryPriceBlock: React.FC<CategoryPriceBlockProps> = ({
                         type="button"
                         onClick={() => handleCopy(item, cleanPrice)}
                         title={`Bấm để copy mức giá ${cleanPrice}`}
-                        className={`inline-flex items-center px-3 py-1 rounded-lg border text-[15px] sm:text-base font-bold tabular-nums transition-colors duration-150 active:scale-[0.97] whitespace-nowrap ${
+                        className={`inline-flex items-center px-3 py-1 rounded-lg border text-[16px] sm:text-[17px] font-bold tabular-nums transition-colors duration-150 active:scale-[0.97] whitespace-nowrap ${
                           isTierCopied
                             ? 'bg-emerald-50 border-emerald-300 text-emerald-700'
                             : 'bg-[#EFF6FF] border-[#BFDBFE] text-[#1D4ED8] hover:bg-blue-100/80 hover:border-blue-300'

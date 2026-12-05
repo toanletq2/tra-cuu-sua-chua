@@ -1,11 +1,11 @@
 @import "tailwindcss";
 
 @theme {
-  --font-sans: "Be Vietnam Pro", sans-serif;
-  --font-serif: "Be Vietnam Pro", sans-serif;
-  --font-mono: "Be Vietnam Pro", sans-serif;
-  --default-font-family: "Be Vietnam Pro", sans-serif;
-  --default-mono-font-family: "Be Vietnam Pro", sans-serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Roboto", "Segoe UI", system-ui, sans-serif;
+  --font-serif: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Roboto", "Segoe UI", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Roboto Mono", monospace;
+  --default-font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Roboto", "Segoe UI", system-ui, sans-serif;
+  --default-mono-font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Roboto", "Segoe UI", system-ui, sans-serif;
 }
 
 @layer base {
@@ -15,12 +15,12 @@
   *,
   *::before,
   *::after {
-    font-family: "Be Vietnam Pro", sans-serif;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Roboto", "Segoe UI", system-ui, sans-serif;
   }
 
   input::placeholder,
   textarea::placeholder {
-    font-family: "Be Vietnam Pro", sans-serif;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Roboto", "Segoe UI", system-ui, sans-serif;
   }
 
   html {

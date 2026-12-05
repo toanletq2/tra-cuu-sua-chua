@@ -344,12 +344,12 @@ const WholesalePartDetailBlock: React.FC<WholesalePartDetailBlockProps> = ({
                     aria-hidden="true"
                   />
                 )}
-                <h3 className="text-[13px] sm:text-sm font-bold tracking-wide uppercase text-white truncate">
+                <h3 className="text-sm sm:text-[15px] font-bold uppercase text-white truncate">
                   {visual.title}
                 </h3>
               </div>
 
-              <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-white/20 text-white text-xs font-medium tabular-nums whitespace-nowrap shrink-0">
+              <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-white/20 text-white text-[13px] font-semibold tabular-nums whitespace-nowrap shrink-0">
                 {headerBadgeText}
               </span>
             </div>
@@ -378,18 +378,18 @@ const WholesalePartDetailBlock: React.FC<WholesalePartDetailBlockProps> = ({
                     {/* Left: Supplier Name + "Rẻ nhất" + Secondary Metadata */}
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="text-[15px] font-bold text-[#0F172A] truncate">
+                        <span className="text-[16px] font-bold text-[#0F172A] truncate">
                           {sanitizeUniformText(quote.supplierName)}
                         </span>
                         {isFirstCheapest && (
-                          <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-[#16A34A] text-white text-[10px] font-bold tracking-wide whitespace-nowrap shrink-0">
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-[#16A34A] text-white text-[11px] font-bold whitespace-nowrap shrink-0">
                             Rẻ nhất
                           </span>
                         )}
                       </div>
 
                       {secondaryMetaText && (
-                        <div className="text-xs text-gray-500 truncate mt-1">
+                        <div className="text-[13px] text-gray-500 truncate mt-0.5">
                           {secondaryMetaText}
                         </div>
                       )}
@@ -398,12 +398,12 @@ const WholesalePartDetailBlock: React.FC<WholesalePartDetailBlockProps> = ({
                     {/* Right: Customer Price Badge (+ Admin-Only Cost Price below) & Actions */}
                     <div className="flex items-center gap-1.5 shrink-0">
                       <div className="flex flex-col items-end">
-                        <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-[#EFF6FF] border border-[#BFDBFE] text-[13px] sm:text-sm font-bold text-[#1D4ED8] tabular-nums whitespace-nowrap">
+                        <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-[#EFF6FF] border border-[#BFDBFE] text-[15px] sm:text-[16px] font-bold text-[#1D4ED8] tabular-nums whitespace-nowrap">
                           Khách: {customerPrice.displayPrice}
                         </span>
 
                         {isAdmin && (
-                          <span className="text-xs font-semibold text-gray-600 tabular-nums whitespace-nowrap mt-0.5 pr-0.5">
+                          <span className="text-[13px] font-semibold text-gray-600 tabular-nums whitespace-nowrap mt-0.5 pr-0.5">
                             Vốn: {quote.displayPrice}
                           </span>
                         )}
@@ -1238,8 +1238,8 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
                             <h2
                               className={`leading-snug text-[#111827] transition-all ${
                                 isExpanded
-                                  ? 'text-[16px] sm:text-[17px] font-extrabold tracking-tight'
-                                  : 'text-[15px] sm:text-base font-bold'
+                                  ? 'text-[17px] sm:text-[18px] font-bold tracking-tight'
+                                  : 'text-[16px] sm:text-[17px] font-bold'
                               }`}
                             >
                               {cleanModelTitle}
