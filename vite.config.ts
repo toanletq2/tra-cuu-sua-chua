@@ -20,8 +20,8 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'TQ2 · Tra Cứu Giá Sửa Chữa',
-          short_name: 'TQ2 Bảng Giá',
+          name: 'TQ2 - Tra cứu giá',
+          short_name: 'TQ2 Tra Giá',
           description:
             'Ứng dụng tra cứu bảng giá sửa chữa điện thoại & giá màn hình nhanh chóng, tối ưu cho di động.',
           theme_color: '#1D4ED8',

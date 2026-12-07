@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AnimatePresence, MotionConfig } from 'motion/react';
+import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import {
   getRedirectResult,
   onAuthStateChanged,
@@ -8,6 +8,7 @@ import {
 } from 'firebase/auth';
 import {
   ArrowLeft,
+  ArrowUp,
   Check,
   ChevronDown,
   ChevronRight,
@@ -33,7 +34,7 @@ import {
 } from './components/CategoryPriceBlock';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OfflineIndicator, SyncIssueType } from './components/OfflineIndicator';
-import { ExpandCollapse, SlideTransition } from './components/PageTransition';
+import { ExpandCollapse, IOS_EASE, SlideTransition } from './components/PageTransition';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { QuickEditModal } from './components/QuickEditModal';
 import { WholesaleLookupView } from './components/WholesaleLookupView';
@@ -105,6 +106,7 @@ const SEARCH_PAGE_SIZE = 30;
 const DEBOUNCE_MS = 150;
 const HISTORY_IDLE_SAVE_MS = 1500;
 const CATEGORY_VIEW_MODE_KEY = 'pricecheck_category_view_mode_v1';
+const APP_HEADER_TITLE = 'TQ2 - Tra cứu giá';
 const APP_VERSION_LABEL = `Ver ${packageJson.version.replace(/\.0$/, '')}`;
 
 type CategoryViewMode = 'list' | 'grid';
@@ -220,6 +222,17 @@ function PriceLookupApp() {
 
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [copiedCombined, setCopiedCombined] = useState(false);
+  const [showBackToTop, setShowBackToTop] = useState(false);
+
+  // Show circular Back-to-Top button once the page scrolls past 350px
+  useEffect(() => {
+    const onScroll = () => {
+      setShowBackToTop(window.scrollY > 350);
+    };
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
 
   // Admin quick inline edit state
   const [editingTarget, setEditingTarget] = useState<{
@@ -525,11 +538,8 @@ function PriceLookupApp() {
 
   const canViewAnyCatalog =
     effectivePermissions.canViewIphone || effectivePermissions.canViewAndroid;
-  const showBottomTabBar =
-    isUnlocked &&
-    !routeIsAdmin &&
-    effectivePermissions.canViewIphone &&
-    effectivePermissions.canViewAndroid;
+  const showModeTabBar =
+    effectivePermissions.canViewIphone && effectivePermissions.canViewAndroid;
 
   // Keep homeMode aligned with staff permissions (instant realtime enforcement when Admin edits permissions)
   useEffect(() => {
@@ -806,8 +816,8 @@ function PriceLookupApp() {
   const activeItems = hasFirestoreData ? dbItems : fallbackCatalog.items;
 
   useEffect(() => {
-    document.title = `Bảng Giá Sửa Chữa · ${sanitizeUniformText(activeSettings.shopName)}`;
-  }, [activeSettings.shopName]);
+    document.title = APP_HEADER_TITLE;
+  }, []);
 
   const categoriesMap = useMemo(() => {
     const map = new Map<string, Category>();
@@ -1203,7 +1213,7 @@ function PriceLookupApp() {
           </div>
         ) : screenKey === 'lock' ? (
           <AccessLockScreen
-            shopName={activeSettings.shopName}
+            shopName={APP_HEADER_TITLE}
             currentUser={user}
             isAuthorizedAdmin={isAuthorizedAdmin}
             checkingAdmin={checkingAdmin}
@@ -1242,9 +1252,9 @@ function PriceLookupApp() {
                       }
                       handleReturnToLanding();
                     }}
-                    className="text-[17px] sm:text-xl font-bold tracking-tight text-slate-900 truncate min-w-0"
+                    className="text-[17px] sm:text-xl font-extrabold tracking-tight text-slate-900 truncate min-w-0"
                   >
-                    {sanitizeUniformText(activeSettings.shopName)}
+                    {APP_HEADER_TITLE}
                   </a>
 
                   <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
@@ -1285,6 +1295,67 @@ function PriceLookupApp() {
                     </button>
                   </div>
                 </div>
+
+                {/* Segmented 2-Tab Bar: Giá iPhone · Giá Android (placed under title, directly above search bar) */}
+                {showModeTabBar && (
+                  <nav
+                    aria-label="Chuyển đổi bảng giá iPhone và Android"
+                    className="pb-2.5"
+                  >
+                    <div className="p-1 rounded-xl bg-slate-100 border border-slate-200/80 grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (homeMode !== 'retail') {
+                            setHomeModeDirection(-1);
+                            setHomeMode('retail');
+                            if (window.scrollY > 0) {
+                              window.scrollTo({ top: 0, behavior: 'smooth' });
+                            }
+                          }
+                        }}
+                        aria-current={homeMode === 'retail' ? 'page' : undefined}
+                        className={`min-h-[40px] px-3 rounded-lg flex items-center justify-center gap-2 text-sm font-extrabold tracking-tight transition-all active:scale-[0.98] ${
+                          homeMode === 'retail'
+                            ? 'bg-[#1D4ED8] text-white shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
+                        }`}
+                      >
+                        <svg
+                          viewBox="0 0 24 24"
+                          fill="currentColor"
+                          className="w-4 h-4 shrink-0"
+                          aria-hidden="true"
+                        >
+                          <path d="M16.365 1.43c0 1.14-.493 2.27-1.177 3.08-.744.9-1.99 1.57-2.987 1.57-.12 0-.23-.02-.3-.03-.01-.06-.04-.22-.04-.39 0-1.15.572-2.27 1.206-2.98.804-.94 2.142-1.64 3.248-1.68.03.13.05.28.05.43zm4.565 15.71c-.03.07-.463 1.58-1.518 3.12-.945 1.34-1.94 2.71-3.43 2.71-1.517 0-1.9-.88-3.63-.88-1.698 0-2.302.91-3.67.91-1.377 0-2.332-1.26-3.428-2.8-1.287-1.82-2.323-4.63-2.323-7.28 0-4.28 2.797-6.55 5.552-6.55 1.448 0 2.675.95 3.6.95.865 0 2.222-1.01 3.902-1.01.613 0 2.886.06 4.374 2.19-.13.09-2.383 1.37-2.383 4.19 0 3.26 2.854 4.42 2.955 4.45z" />
+                        </svg>
+                        <span>Giá iPhone</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (homeMode !== 'wholesale') {
+                            setHomeModeDirection(1);
+                            setHomeMode('wholesale');
+                            if (window.scrollY > 0) {
+                              window.scrollTo({ top: 0, behavior: 'smooth' });
+                            }
+                          }
+                        }}
+                        aria-current={homeMode === 'wholesale' ? 'page' : undefined}
+                        className={`min-h-[40px] px-3 rounded-lg flex items-center justify-center gap-2 text-sm font-extrabold tracking-tight transition-all active:scale-[0.98] ${
+                          homeMode === 'wholesale'
+                            ? 'bg-[#059669] text-white shadow-xs'
+                            : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
+                        }`}
+                      >
+                        <Smartphone className="w-4 h-4 shrink-0" aria-hidden="true" />
+                        <span>Giá Android</span>
+                      </button>
+                    </div>
+                  </nav>
+                )}
 
                 {/* Prominent Live Search Bar (shown only in iPhone retail mode when permitted) */}
                 <ExpandCollapse
@@ -1815,13 +1886,7 @@ function PriceLookupApp() {
             </main>
 
       {/* Clean Footer with Latest Price Update Timestamp, Store Info & App Version */}
-      <footer
-        className={`bg-white border-t border-slate-200/90 mt-auto ${
-          showBottomTabBar
-            ? 'pb-[calc(4.5rem+env(safe-area-inset-bottom,0px))]'
-            : ''
-        }`}
-      >
+      <footer className="bg-white border-t border-slate-200/90 mt-auto">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 py-4 flex flex-col gap-2 text-xs text-slate-500">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div className="flex items-center gap-1.5">
@@ -1884,77 +1949,50 @@ function PriceLookupApp() {
         )}
       </AnimatePresence>
 
-      {/* Fixed Bottom Tab Bar: Giá iPhone · Giá Android (native mobile app style) */}
-      {showBottomTabBar && (
-        <nav
-          aria-label="Chuyển đổi bảng giá iPhone và Android"
-          className="fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200/90 shadow-[0_-4px_16px_rgba(15,23,42,0.06)] pb-[env(safe-area-inset-bottom,0px)]"
-        >
-          <div className="max-w-lg mx-auto px-3 py-2 grid grid-cols-2 gap-2.5">
-            <button
-              type="button"
-              onClick={() => {
-                if (homeMode !== 'retail') {
-                  setHomeModeDirection(-1);
-                  setHomeMode('retail');
-                  if (window.scrollY > 0) {
-                    window.scrollTo({ top: 0, behavior: 'smooth' });
-                  }
-                }
-              }}
-              aria-current={homeMode === 'retail' ? 'page' : undefined}
-              className={`min-h-[46px] px-3 rounded-xl flex items-center justify-center gap-2 text-sm sm:text-[15px] font-extrabold tracking-tight transition-all active:scale-[0.97] ${
-                homeMode === 'retail'
-                  ? 'bg-[#1D4ED8] text-white shadow-sm'
-                  : 'bg-slate-100/90 text-slate-600 hover:bg-slate-200/70 hover:text-slate-900'
-              }`}
-            >
-              <svg
-                viewBox="0 0 24 24"
-                fill="currentColor"
-                className="w-4 h-4 shrink-0"
-                aria-hidden="true"
-              >
-                <path d="M16.365 1.43c0 1.14-.493 2.27-1.177 3.08-.744.9-1.99 1.57-2.987 1.57-.12 0-.23-.02-.3-.03-.01-.06-.04-.22-.04-.39 0-1.15.572-2.27 1.206-2.98.804-.94 2.142-1.64 3.248-1.68.03.13.05.28.05.43zm4.565 15.71c-.03.07-.463 1.58-1.518 3.12-.945 1.34-1.94 2.71-3.43 2.71-1.517 0-1.9-.88-3.63-.88-1.698 0-2.302.91-3.67.91-1.377 0-2.332-1.26-3.428-2.8-1.287-1.82-2.323-4.63-2.323-7.28 0-4.28 2.797-6.55 5.552-6.55 1.448 0 2.675.95 3.6.95.865 0 2.222-1.01 3.902-1.01.613 0 2.886.06 4.374 2.19-.13.09-2.383 1.37-2.383 4.19 0 3.26 2.854 4.42 2.955 4.45z" />
-              </svg>
-              <span>Giá iPhone</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                if (homeMode !== 'wholesale') {
-                  setHomeModeDirection(1);
-                  setHomeMode('wholesale');
-                  if (window.scrollY > 0) {
-                    window.scrollTo({ top: 0, behavior: 'smooth' });
-                  }
-                }
-              }}
-              aria-current={homeMode === 'wholesale' ? 'page' : undefined}
-              className={`min-h-[46px] px-3 rounded-xl flex items-center justify-center gap-2 text-sm sm:text-[15px] font-extrabold tracking-tight transition-all active:scale-[0.97] ${
-                homeMode === 'wholesale'
-                  ? 'bg-[#059669] text-white shadow-sm'
-                  : 'bg-slate-100/90 text-slate-600 hover:bg-slate-200/70 hover:text-slate-900'
-              }`}
-            >
-              <Smartphone className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span>Giá Android</span>
-            </button>
-          </div>
-        </nav>
-      )}
+      {/* Floating Circular Back-to-Top Button (Style A) */}
+      <AnimatePresence>
+        {showBackToTop && isUnlocked && (
+          <motion.button
+            type="button"
+            initial={{ opacity: 0, scale: 0.85, y: 12 }}
+            animate={{
+              opacity: 1,
+              scale: 1,
+              y: 0,
+              transition: { duration: 0.22, ease: IOS_EASE },
+            }}
+            exit={{
+              opacity: 0,
+              scale: 0.85,
+              y: 12,
+              transition: { duration: 0.16, ease: IOS_EASE },
+            }}
+            onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+            aria-label="Cuộn lên đầu trang"
+            title="Lên đầu trang"
+            className={`fixed right-4 sm:right-6 ${
+              toastMessage
+                ? 'bottom-[calc(4.5rem+env(safe-area-inset-bottom,0px))]'
+                : 'bottom-[calc(1.25rem+env(safe-area-inset-bottom,0px))]'
+            } z-40 w-11 h-11 rounded-full text-white shadow-lg flex items-center justify-center transition-colors active:scale-[0.94] ${
+              routeIsAdmin
+                ? 'bg-slate-800/95 hover:bg-slate-900'
+                : homeMode === 'wholesale'
+                  ? 'bg-[#059669]/95 hover:bg-[#047857]'
+                  : 'bg-[#1D4ED8]/95 hover:bg-[#1E40AF]'
+            }`}
+          >
+            <ArrowUp className="w-5 h-5 stroke-[2.5]" aria-hidden="true" />
+          </motion.button>
+        )}
+      </AnimatePresence>
 
       {/* Copy / Update Feedback Toast */}
       {toastMessage && (
         <div
           role="status"
           aria-live="polite"
-          className={`fixed ${
-            showBottomTabBar
-              ? 'bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))]'
-              : 'bottom-[calc(1.25rem+env(safe-area-inset-bottom,0px))]'
-          } right-4 sm:right-6 z-50 px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs sm:text-sm font-medium shadow-lg max-w-[92vw] sm:max-w-lg leading-snug break-words`}
+          className="fixed bottom-[calc(1.25rem+env(safe-area-inset-bottom,0px))] right-4 sm:right-6 z-50 px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs sm:text-sm font-medium shadow-lg max-w-[92vw] sm:max-w-lg leading-snug break-words"
         >
           {toastMessage}
         </div>
@@ -1963,7 +2001,6 @@ function PriceLookupApp() {
       <OfflineIndicator
         syncIssue={syncIssue}
         retrying={retryingSync}
-        hasBottomNav={showBottomTabBar}
         onRetrySync={handleRetrySync}
       />
     </div>
