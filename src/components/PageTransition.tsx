@@ -56,7 +56,7 @@ export const SlideTransition: React.FC<SlideTransitionProps> = ({
           initial="enter"
           animate="center"
           exit="exit"
-          className="w-full will-change-transform"
+          className="w-full"
         >
           {children}
         </motion.div>

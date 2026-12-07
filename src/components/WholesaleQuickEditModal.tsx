@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { motion } from 'motion/react';
 import {
   BatteryCharging,
@@ -356,14 +357,23 @@ export const WholesaleQuickEditModal: React.FC<WholesaleQuickEditModalProps> = (
     }
   };
 
+  // Lock background page scroll while modal is open (especially important in iOS Launcher Hub / Safari)
+  useEffect(() => {
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, []);
+
   const isBattery = partType === 'battery';
 
-  return (
+  const modalNode = (
     <motion.div
       initial={{ opacity: 0 }}
       animate={{ opacity: 1, transition: { duration: 0.24 } }}
       exit={{ opacity: 0, transition: { duration: 0.2 } }}
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/50 backdrop-blur-[2px] p-0 sm:p-4"
+      className="fixed inset-0 z-[80] flex items-end sm:items-center justify-center bg-slate-900/55 backdrop-blur-[2px] pt-[calc(0.75rem+env(safe-area-inset-top,0px))] px-0 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="wholesale-quick-edit-title"
@@ -377,7 +387,7 @@ export const WholesaleQuickEditModal: React.FC<WholesaleQuickEditModalProps> = (
         initial={{ opacity: 0, y: 42, scale: 0.97 }}
         animate={{ opacity: 1, y: 0, scale: 1, transition: { duration: 0.32, ease: IOS_EASE } }}
         exit={{ opacity: 0, y: 32, scale: 0.97, transition: { duration: 0.24, ease: IOS_EASE } }}
-        className="w-full sm:max-w-md bg-white rounded-t-2xl sm:rounded-[14px] border border-slate-200 shadow-xl overflow-hidden max-h-[92vh] flex flex-col will-change-transform"
+        className="w-full sm:max-w-md bg-white rounded-t-2xl sm:rounded-[14px] border border-slate-200 shadow-xl overflow-hidden max-h-[calc(100dvh-1.25rem-env(safe-area-inset-top,0px))] sm:max-h-[90dvh] flex flex-col"
       >
         {/* Compact Modal Header: Model Name + Part Type + Supplier Name */}
         <div
@@ -433,7 +443,8 @@ export const WholesaleQuickEditModal: React.FC<WholesaleQuickEditModalProps> = (
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-4 sm:p-5 space-y-4 overflow-y-auto">
+        <form onSubmit={handleSubmit} className="flex-1 min-h-0 flex flex-col overflow-hidden">
+          <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-4">
           {errorMsg && (
             <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-medium">
               {errorMsg}
@@ -592,9 +603,10 @@ export const WholesaleQuickEditModal: React.FC<WholesaleQuickEditModalProps> = (
               </div>
             </div>
           )}
+          </div>
 
-          {/* 3 Clear Action Buttons */}
-          <div className="pt-2 border-t border-slate-100 flex flex-col-reverse sm:flex-row sm:items-center justify-between gap-2.5">
+          {/* 3 Clear Action Buttons (Pinned cleanly at bottom with iOS safe-area padding) */}
+          <div className="shrink-0 px-4 sm:px-5 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] sm:pb-4 bg-white border-t border-slate-100 flex flex-col-reverse sm:flex-row sm:items-center justify-between gap-2.5">
             {existingItem ? (
               <button
                 type="button"
@@ -632,4 +644,7 @@ export const WholesaleQuickEditModal: React.FC<WholesaleQuickEditModalProps> = (
       </motion.div>
     </motion.div>
   );
+
+  if (typeof document === 'undefined') return modalNode;
+  return createPortal(modalNode, document.body);
 };
