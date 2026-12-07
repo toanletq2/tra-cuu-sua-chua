@@ -1268,6 +1268,16 @@ function PriceLookupApp() {
                       </a>
                     )}
 
+                    <a
+                      href="https://tq2hub.vercel.app/"
+                      title="Quay về cổng ứng dụng TQ2 Hub"
+                      aria-label="Về TQ2 Hub"
+                      className="inline-flex items-center gap-1 min-h-[36px] px-2 sm:px-2.5 rounded-lg text-xs sm:text-sm font-semibold text-blue-700 bg-blue-50/90 hover:bg-blue-100 border border-blue-200/70 transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <LayoutGrid className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span className="hidden sm:inline">TQ2 Hub</span>
+                    </a>
+
                     {/* Quản trị button: strictly hidden for Nhân viên; shown for Admin phụ & Admin chính */}
                     {canAdminister && (
                       <button
