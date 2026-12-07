@@ -34,7 +34,7 @@ import {
 } from './components/CategoryPriceBlock';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OfflineIndicator, SyncIssueType } from './components/OfflineIndicator';
-import { ExpandCollapse, IOS_EASE, SlideTransition } from './components/PageTransition';
+import { IOS_EASE, SlideTransition } from './components/PageTransition';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { QuickEditModal } from './components/QuickEditModal';
 import { WholesaleLookupView } from './components/WholesaleLookupView';
@@ -242,6 +242,8 @@ function PriceLookupApp() {
 
   // IPHONE (retail) ⇄ ANDROID (wholesale) lookup mode (lazy-loaded + version-cached)
   const [homeMode, setHomeMode] = useState<'retail' | 'wholesale'>('retail');
+  const [wholesaleSearchQuery, setWholesaleSearchQuery] = useState('');
+  const [wholesaleSubmitSignal, setWholesaleSubmitSignal] = useState(0);
   const [adminInitialTab, setAdminInitialTab] = useState<'retail' | 'wholesale'>('retail');
   const [wholesaleSuppliers, setWholesaleSuppliers] = useState<WholesaleSupplier[]>(
     () => initialWholesaleCache?.suppliers ?? []
@@ -942,9 +944,41 @@ function PriceLookupApp() {
     return () => window.clearTimeout(timer);
   }, [searchQuery, debouncedQuery, searchResults, recordSearchHistory]);
 
+  const handleSwitchHomeMode = useCallback(
+    (targetMode: 'retail' | 'wholesale') => {
+      if (homeMode !== targetMode) {
+        setHomeModeDirection(targetMode === 'wholesale' ? 1 : -1);
+        setHomeMode(targetMode);
+      }
+
+      // Synchronously focus the persistent search input inside the user's click gesture
+      // so PC, Android, AND iOS Safari immediately show the cursor/keyboard ready to type!
+      const input = searchInputRef.current;
+      if (input) {
+        input.focus({ preventScroll: true });
+        window.requestAnimationFrame(() => {
+          if (document.activeElement === input && input.value.length > 0) {
+            input.select();
+          }
+        });
+      }
+
+      if (window.scrollY > 0) {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    },
+    [homeMode]
+  );
+
   // Condition 1: Record when user submits via Enter / Mobile keyboard Search button
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (homeMode === 'wholesale') {
+      setWholesaleSubmitSignal((prev) => prev + 1);
+      searchInputRef.current?.blur();
+      return;
+    }
+
     const trimmed = searchQuery.trim();
     if (!trimmed) return;
 
@@ -1306,7 +1340,7 @@ function PriceLookupApp() {
                   </div>
                 </div>
 
-                {/* Segmented 2-Tab Bar: Giá iPhone · Giá Android (placed under title, directly above search bar) */}
+                {/* Segmented 2-Tab Bar: Giá iPhone · Giá Android (placed under title, directly above unified search bar) */}
                 {showModeTabBar && (
                   <nav
                     aria-label="Chuyển đổi bảng giá iPhone và Android"
@@ -1315,15 +1349,7 @@ function PriceLookupApp() {
                     <div className="p-1 rounded-xl bg-slate-100 border border-slate-200/80 grid grid-cols-2 gap-1.5">
                       <button
                         type="button"
-                        onClick={() => {
-                          if (homeMode !== 'retail') {
-                            setHomeModeDirection(-1);
-                            setHomeMode('retail');
-                            if (window.scrollY > 0) {
-                              window.scrollTo({ top: 0, behavior: 'smooth' });
-                            }
-                          }
-                        }}
+                        onClick={() => handleSwitchHomeMode('retail')}
                         aria-current={homeMode === 'retail' ? 'page' : undefined}
                         className={`min-h-[40px] px-3 rounded-lg flex items-center justify-center gap-2 text-sm font-extrabold tracking-tight transition-all active:scale-[0.98] ${
                           homeMode === 'retail'
@@ -1344,15 +1370,7 @@ function PriceLookupApp() {
 
                       <button
                         type="button"
-                        onClick={() => {
-                          if (homeMode !== 'wholesale') {
-                            setHomeModeDirection(1);
-                            setHomeMode('wholesale');
-                            if (window.scrollY > 0) {
-                              window.scrollTo({ top: 0, behavior: 'smooth' });
-                            }
-                          }
-                        }}
+                        onClick={() => handleSwitchHomeMode('wholesale')}
                         aria-current={homeMode === 'wholesale' ? 'page' : undefined}
                         className={`min-h-[40px] px-3 rounded-lg flex items-center justify-center gap-2 text-sm font-extrabold tracking-tight transition-all active:scale-[0.98] ${
                           homeMode === 'wholesale'
@@ -1367,43 +1385,72 @@ function PriceLookupApp() {
                   </nav>
                 )}
 
-                {/* Prominent Live Search Bar (shown only in iPhone retail mode when permitted) */}
-                <ExpandCollapse
-                  open={homeMode !== 'wholesale' && effectivePermissions.canViewIphone}
-                >
+                {/* Persistent Unified Live Search Bar (always mounted so tab clicks auto-focus & open keyboard on iOS/Android/PC) */}
+                {canViewAnyCatalog && (
                   <form onSubmit={handleSearchSubmit} className="pb-2.5">
                     <div className="relative">
                       <Search
-                        className="w-5 h-5 text-blue-600 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                        className={`w-5 h-5 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none transition-colors ${
+                          homeMode === 'wholesale' ? 'text-emerald-600' : 'text-blue-600'
+                        }`}
                         aria-hidden="true"
                       />
                       <input
                         ref={searchInputRef}
                         type="search"
                         enterKeyHint="search"
-                        value={searchQuery}
+                        value={
+                          homeMode === 'wholesale' ? wholesaleSearchQuery : searchQuery
+                        }
                         onChange={(e) => {
-                          if (!isShowingResults && e.target.value.trim()) {
+                          const val = e.target.value;
+                          if (homeMode === 'wholesale') {
+                            setWholesaleSearchQuery(val);
+                            return;
+                          }
+                          if (!isShowingResults && val.trim()) {
                             setRetailLayerDirection(1);
-                          } else if (isShowingResults && !e.target.value.trim() && activeCategoryId === null) {
+                          } else if (
+                            isShowingResults &&
+                            !val.trim() &&
+                            activeCategoryId === null
+                          ) {
                             setRetailLayerDirection(-1);
                           }
-                          setSearchQuery(e.target.value);
+                          setSearchQuery(val);
                         }}
-                        placeholder="Nhập tên máy cần tra giá... VD: 12 pm, 6s, 11 pro"
-                        aria-label="Tìm kiếm giá sửa chữa điện thoại"
-                        className="w-full min-h-[48px] pl-11 pr-11 rounded-xl border border-slate-300 bg-[#F4F6F8]/80 focus:bg-white text-base font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-colors"
+                        placeholder={
+                          homeMode === 'wholesale'
+                            ? 'Tìm mã máy so giá màn hình... VD: a51, note 11'
+                            : 'Nhập tên máy cần tra giá... VD: 12 pm, 6s, 11 pro'
+                        }
+                        aria-label={
+                          homeMode === 'wholesale'
+                            ? 'Tìm kiếm giá màn hình Android'
+                            : 'Tìm kiếm giá sửa chữa iPhone'
+                        }
+                        className={`w-full min-h-[48px] pl-11 pr-11 rounded-xl border border-slate-300 bg-[#F4F6F8]/80 focus:bg-white text-base font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 transition-colors ${
+                          homeMode === 'wholesale'
+                            ? 'focus:ring-emerald-500 focus:border-emerald-500'
+                            : 'focus:ring-blue-500 focus:border-blue-500'
+                        }`}
                       />
-                      {searchQuery && (
+                      {(homeMode === 'wholesale'
+                        ? wholesaleSearchQuery
+                        : searchQuery) && (
                         <button
                           type="button"
                           onClick={() => {
-                            if (activeCategoryId === null) {
-                              setRetailLayerDirection(-1);
+                            if (homeMode === 'wholesale') {
+                              setWholesaleSearchQuery('');
+                            } else {
+                              if (activeCategoryId === null) {
+                                setRetailLayerDirection(-1);
+                              }
+                              setSearchQuery('');
+                              setDebouncedQuery('');
+                              recordedQueryRef.current = '';
                             }
-                            setSearchQuery('');
-                            setDebouncedQuery('');
-                            recordedQueryRef.current = '';
                             searchInputRef.current?.focus();
                           }}
                           aria-label="Xóa từ khóa tìm kiếm"
@@ -1414,7 +1461,7 @@ function PriceLookupApp() {
                       )}
                     </div>
                   </form>
-                </ExpandCollapse>
+                )}
               </div>
             </header>
 
@@ -1441,6 +1488,9 @@ function PriceLookupApp() {
                     isAdmin={canAdminister}
                     canViewWholesaleCost={effectivePermissions.canViewWholesaleCost}
                     canViewSupplierName={effectivePermissions.canViewSupplierName}
+                    searchQuery={wholesaleSearchQuery}
+                    onSearchQueryChange={setWholesaleSearchQuery}
+                    submitSignal={wholesaleSubmitSignal}
                     onNotify={showToast}
                   />
                 ) : (

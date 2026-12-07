@@ -607,6 +607,9 @@ interface WholesaleLookupViewProps {
   isAdmin: boolean;
   canViewWholesaleCost?: boolean;
   canViewSupplierName?: boolean;
+  searchQuery: string;
+  onSearchQueryChange: (nextVal: string) => void;
+  submitSignal: number;
   onNotify: (msg: string) => void;
 }
 
@@ -617,10 +620,12 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
   isAdmin,
   canViewWholesaleCost = isAdmin,
   canViewSupplierName = true,
+  searchQuery,
+  onSearchQueryChange,
+  submitSignal,
   onNotify,
 }) => {
-  const [searchQuery, setSearchQuery] = useState('');
-  const [debouncedQuery, setDebouncedQuery] = useState('');
+  const [debouncedQuery, setDebouncedQuery] = useState(searchQuery);
   const activePartType: WholesalePartType = 'screen';
   const [selectedBrand, setSelectedBrand] = useState<WholesaleBrand | null>(null);
   const [selectedGradeFilter, setSelectedGradeFilter] = useState<'all' | ScreenGrade>('all');
@@ -634,9 +639,10 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
     loadWholesaleRecentSearches()
   );
 
-  const searchInputRef = useRef<HTMLInputElement>(null);
   const lastAutoExpandSignatureRef = useRef<string>('');
   const recordedQueryRef = useRef<string>('');
+  const prevQueryRef = useRef<string>(searchQuery);
+  const lastHandledSubmitRef = useRef<number>(submitSignal);
 
   useEffect(() => {
     if (!searchQuery.trim()) {
@@ -865,28 +871,25 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
     setSelectedBrand(nextBrand);
   };
 
-  const handleSearchChange = (nextVal: string) => {
-    if (!isShowingResults && nextVal.trim()) {
-      setLayerDirection(1);
-    } else if (isShowingResults && !nextVal.trim() && selectedBrand === null) {
-      setLayerDirection(-1);
-    }
-    setSearchQuery(nextVal);
-    setSelectedBrand(null);
-  };
+  // Sync controlled searchQuery transitions (when user types/clears in the unified header search bar)
+  useEffect(() => {
+    const prev = prevQueryRef.current;
+    if (prev === searchQuery) return;
+    prevQueryRef.current = searchQuery;
 
-  const handleClearSearch = () => {
-    setLayerDirection(-1);
-    setSearchQuery('');
-    setDebouncedQuery('');
-    setSelectedBrand(null);
-    recordedQueryRef.current = '';
-    searchInputRef.current?.focus();
-  };
+    if (!prev.trim() && searchQuery.trim()) {
+      setLayerDirection(1);
+      setSelectedBrand(null);
+    } else if (prev.trim() && !searchQuery.trim() && selectedBrand === null) {
+      setLayerDirection(-1);
+    } else if (searchQuery.trim() && selectedBrand !== null) {
+      setSelectedBrand(null);
+    }
+  }, [searchQuery, selectedBrand]);
 
   const handleReturnToBrandGrid = () => {
     setLayerDirection(-1);
-    setSearchQuery('');
+    onSearchQueryChange('');
     setDebouncedQuery('');
     setSelectedBrand(null);
     setExpandedKeys(new Set());
@@ -903,7 +906,7 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
     recordedQueryRef.current = normalizeText(cleanTerm);
     setRecentSearches((prev) => saveWholesaleRecentSearchTerm(prev, cleanTerm));
     setSelectedBrand(null);
-    setSearchQuery(cleanTerm);
+    onSearchQueryChange(cleanTerm);
     setDebouncedQuery(cleanTerm);
   };
 
@@ -1052,13 +1055,14 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
     onNotify('Đã xóa mã khỏi nhà cung cấp');
   };
 
-  const handleSearchSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
+  // Handle Enter / Mobile Search button submitted from the unified header search form
+  useEffect(() => {
+    if (submitSignal === lastHandledSubmitRef.current) return;
+    lastHandledSubmitRef.current = submitSignal;
+
     const trimmed = searchQuery.trim();
     setDebouncedQuery(searchQuery);
-    searchInputRef.current?.blur();
 
-    // Anti-junk Rule #2: Save when user explicitly presses Enter / mobile Search button.
     if (trimmed) {
       const matchedCards = buildWholesaleComparisonCards(
         items,
@@ -1075,58 +1079,18 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
       recordedQueryRef.current = normalizeText(trimmed);
       setRecentSearches((prev) => saveWholesaleRecentSearchTerm(prev, termToSave));
     }
-  };
+  }, [submitSignal, searchQuery, items, suppliersMap, activePartType]);
 
   const activeBrandVisual = selectedBrand ? BRAND_VISUAL_MAP[selectedBrand] : null;
 
   return (
     <div className="space-y-3">
-      {/* Top Wholesale Search Card */}
-      <section className="bg-white rounded-[12px] border border-slate-200 p-4 space-y-3 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
-        <div className="min-w-0">
-          <h1 className="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight">
-            Tra cứu & So sánh Giá Sỉ
-          </h1>
-          <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
-            {suppliers.length} nhà cung cấp · {allModelGroupsForPartType.length} mã màn hình
-          </p>
-        </div>
-
-        {/* Instant Cross-Brand Search Bar */}
-        <form onSubmit={handleSearchSubmit}>
-          <div className="relative">
-            <Search
-              className="w-5 h-5 text-emerald-600 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
-              aria-hidden="true"
-            />
-            <input
-              ref={searchInputRef}
-              type="search"
-              enterKeyHint="search"
-              value={searchQuery}
-              onChange={(e) => handleSearchChange(e.target.value)}
-              placeholder="Tìm mã máy so giá màn hình... VD: a51, note 11"
-              aria-label="Tìm kiếm giá sỉ màn hình"
-              className="w-full min-h-[48px] pl-11 pr-11 rounded-xl border border-slate-300 bg-[#F4F6F8]/80 focus:bg-white text-base font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 transition-colors"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={handleClearSearch}
-                aria-label="Xóa từ khóa tìm giá sỉ"
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 transition-colors"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            )}
-          </div>
-        </form>
-
-        {/* Quick Screen-Grade Filter Pills right under the search bar */}
+      {/* Compact Quick Screen-Grade Filter Pills + Stats Row (Search bar is unified in top sticky header) */}
+      <div className="flex items-center justify-between gap-2 flex-wrap">
         <div
           role="group"
           aria-label="Lọc nhanh loại màn hình"
-          className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-0.5"
+          className="flex items-center gap-1.5 overflow-x-auto no-scrollbar"
         >
           {QUICK_GRADE_FILTERS.map((opt) => {
             const active = selectedGradeFilter === opt.value;
@@ -1139,7 +1103,7 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
                 className={`min-h-[34px] px-3 rounded-lg border text-xs font-bold transition-all whitespace-nowrap shrink-0 active:scale-[0.97] ${
                   active
                     ? `${opt.activeClass} shadow-2xs`
-                    : 'bg-slate-50 border-slate-200 text-slate-600 hover:border-slate-300 hover:text-slate-900'
+                    : 'bg-white border-slate-200 text-slate-600 hover:border-slate-300 hover:text-slate-900'
                 }`}
               >
                 {opt.label}
@@ -1147,7 +1111,11 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
             );
           })}
         </div>
-      </section>
+
+        <span className="text-[11px] sm:text-xs font-medium text-slate-500 tabular-nums whitespace-nowrap">
+          {suppliers.length} NCC · {allModelGroupsForPartType.length} mã màn hình
+        </span>
+      </div>
 
       {/* Ultra-Compact Single-Row Horizontal Recent Wholesale Searches (Hidden until >= 1 lookup, shown only when search input is empty) */}
       {!searchQuery.trim() &&
