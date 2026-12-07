@@ -13,12 +13,15 @@ import {
   StoredPasswordSession,
   SubAdminAccount,
 } from '../types';
+import { saveAccessSettingsCache } from './cache';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
 
 export const DEFAULT_STAFF_PASSWORD = '123456';
 const ACCESS_SESSION_STORAGE_KEY = 'pricecheck_access_session_v1';
 const ACCESS_CONFIG_COLLECTION = 'access_settings';
 const ACCESS_CONFIG_DOC_ID = 'config';
+
+let knownAccessDocExists: boolean | null = null;
 
 export const DEFAULT_ACCESS_SETTINGS: AccessSettingsConfig = {
   staff_password: DEFAULT_STAFF_PASSWORD,
@@ -182,9 +185,10 @@ export function createSubAdminId(): string {
 /**
  * Subscribe to singleton /access_settings/config in real time.
  * Falls back to DEFAULT_ACCESS_SETTINGS (staff_password = '123456') when doc has not yet been created.
+ * Automatically persists latest config to localStorage so offline / quota-exhausted sessions keep working.
  */
 export function subscribeAccessSettings(
-  onData: (config: AccessSettingsConfig) => void,
+  onData: (config: AccessSettingsConfig, meta?: { fromCache: boolean }) => void,
   onError?: (err: Error) => void
 ): () => void {
   const path = `${ACCESS_CONFIG_COLLECTION}/${ACCESS_CONFIG_DOC_ID}`;
@@ -193,9 +197,15 @@ export function subscribeAccessSettings(
     ref,
     (snap) => {
       if (!snap.exists()) {
-        onData({ ...DEFAULT_ACCESS_SETTINGS });
+        if (!snap.metadata.fromCache) {
+          knownAccessDocExists = false;
+        }
+        const fallback = { ...DEFAULT_ACCESS_SETTINGS };
+        saveAccessSettingsCache(fallback);
+        onData(fallback, { fromCache: snap.metadata.fromCache });
         return;
       }
+      knownAccessDocExists = true;
       const data = snap.data();
       const rawSubs = Array.isArray(data.sub_admins) ? data.sub_admins : [];
       const subAdmins: SubAdminAccount[] = rawSubs
@@ -211,7 +221,7 @@ export function subscribeAccessSettings(
         ? data.sub_admin_keys.map(String)
         : [];
 
-      onData({
+      const nextConfig: AccessSettingsConfig = {
         staff_password:
           typeof data.staff_password === 'string' && data.staff_password.length > 0
             ? data.staff_password
@@ -221,7 +231,9 @@ export function subscribeAccessSettings(
         updatedAt: toDateOrNull(data.updatedAt),
         updatedBy: data.updatedBy ? String(data.updatedBy) : undefined,
         existsInDb: true,
-      });
+      };
+      saveAccessSettingsCache(nextConfig);
+      onData(nextConfig, { fromCache: snap.metadata.fromCache });
     },
     (error) => {
       try {
@@ -297,7 +309,10 @@ export async function saveAccessSettings(input: {
   const ref = doc(db, ACCESS_CONFIG_COLLECTION, ACCESS_CONFIG_DOC_ID);
 
   try {
-    const existingSnap = await getDoc(ref);
+    const exists =
+      knownAccessDocExists !== null
+        ? knownAccessDocExists
+        : (await getDoc(ref)).exists();
     const payload = {
       staff_password: cleanStaffPassword,
       sub_admins: cleanSubAdmins,
@@ -306,10 +321,11 @@ export async function saveAccessSettings(input: {
       updatedBy: uid,
     };
 
-    if (existingSnap.exists()) {
+    if (exists) {
       await updateDoc(ref, payload);
     } else {
       await setDoc(ref, payload);
+      knownAccessDocExists = true;
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);

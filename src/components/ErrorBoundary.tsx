@@ -1,5 +1,6 @@
 import React from 'react';
 import { AlertTriangle, RefreshCw } from 'lucide-react';
+import { formatFirestoreErrorMessage, isFirestoreQuotaError } from '../lib/firebase';
 
 interface ErrorBoundaryState {
   hasError: boolean;
@@ -21,27 +22,11 @@ export class ErrorBoundary extends React.Component<
   }
 
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
-    const rawMsg = error?.message || 'Đã xảy ra lỗi không mong muốn.';
-    let friendly = rawMsg;
-    let isQuotaError = rawMsg.toLowerCase().includes('quota exceeded');
-
-    try {
-      const parsed = JSON.parse(rawMsg);
-      if (parsed && typeof parsed.error === 'string') {
-        if (parsed.error.toLowerCase().includes('quota exceeded')) {
-          isQuotaError = true;
-          friendly =
-            'Hệ thống tạm đạt giới hạn lượt đọc miễn phí trong ngày của cơ sở dữ liệu. Hạn mức sẽ tự động làm mới vào ngày mai.';
-        } else if (parsed.error.toLowerCase().includes('permission')) {
-          friendly =
-            'Bạn không có quyền thực hiện thao tác này hoặc phiên đăng nhập quản trị đã hết hạn.';
-        } else {
-          friendly = parsed.error;
-        }
-      }
-    } catch {
-      // Raw non-JSON message
-    }
+    const isQuotaError = isFirestoreQuotaError(error);
+    const friendly = formatFirestoreErrorMessage(
+      error,
+      'Đã xảy ra lỗi không mong muốn.'
+    );
 
     return {
       hasError: true,

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Trash2, Wand2, X } from 'lucide-react';
 import { Category, PriceItem, VALIDATION_LIMITS } from '../types';
 import { getCategoryIcon, getCategoryTheme } from '../lib/colors';
+import { formatFirestoreErrorMessage } from '../lib/firebase';
 import {
   normalizeIphoneModelName,
   normalizePricePortion,
@@ -88,7 +89,7 @@ export const QuickEditModal: React.FC<QuickEditModalProps> = ({
     try {
       await onSave(cleanModel, cleanPrice);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Không thể cập nhật giá.');
+      setErrorMsg(formatFirestoreErrorMessage(err, 'Không thể cập nhật giá.'));
       setSaving(false);
     }
   };
@@ -99,7 +100,7 @@ export const QuickEditModal: React.FC<QuickEditModalProps> = ({
     try {
       await onDelete();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Không thể xóa dòng này.');
+      setErrorMsg(formatFirestoreErrorMessage(err, 'Không thể xóa dòng này.'));
       setDeleting(false);
     }
   };

@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { ACCESS_LIMITS, AccessSettingsConfig, SubAdminAccount } from '../types';
 import { createSubAdminId, saveAccessSettings } from '../lib/accessService';
+import { formatFirestoreErrorMessage } from '../lib/firebase';
 
 interface AccessManagementPanelProps {
   accessSettings: AccessSettingsConfig;
@@ -90,7 +91,7 @@ export const AccessManagementPanel: React.FC<AccessManagementPanelProps> = ({
       onNotify('Đã cập nhật mật khẩu Nhân viên mới');
     } catch (err) {
       setErrorMsg(
-        err instanceof Error ? err.message : 'Không thể cập nhật mật khẩu Nhân viên.'
+        formatFirestoreErrorMessage(err, 'Không thể cập nhật mật khẩu Nhân viên.')
       );
     } finally {
       setSavingStaffPw(false);
@@ -151,7 +152,7 @@ export const AccessManagementPanel: React.FC<AccessManagementPanelProps> = ({
       onNotify(`Đã thêm Admin phụ "${cleanName}"`);
     } catch (err) {
       setErrorMsg(
-        err instanceof Error ? err.message : 'Không thể thêm tài khoản Admin phụ.'
+        formatFirestoreErrorMessage(err, 'Không thể thêm tài khoản Admin phụ.')
       );
     } finally {
       setSavingSubAdmin(false);
@@ -205,7 +206,7 @@ export const AccessManagementPanel: React.FC<AccessManagementPanelProps> = ({
       onNotify(`Đã đổi mật khẩu cho "${sub.name}"`);
     } catch (err) {
       setErrorMsg(
-        err instanceof Error ? err.message : 'Không thể đổi mật khẩu Admin phụ.'
+        formatFirestoreErrorMessage(err, 'Không thể đổi mật khẩu Admin phụ.')
       );
     } finally {
       setRowBusyId(null);
@@ -229,7 +230,7 @@ export const AccessManagementPanel: React.FC<AccessManagementPanelProps> = ({
       onNotify(`Đã xóa Admin phụ "${sub.name}"`);
     } catch (err) {
       setErrorMsg(
-        err instanceof Error ? err.message : 'Không thể xóa tài khoản Admin phụ.'
+        formatFirestoreErrorMessage(err, 'Không thể xóa tài khoản Admin phụ.')
       );
     } finally {
       setRowBusyId(null);

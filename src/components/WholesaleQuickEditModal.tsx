@@ -15,6 +15,7 @@ import {
   WholesalePriceEntry,
   WholesaleSupplier,
 } from '../types';
+import { formatFirestoreErrorMessage } from '../lib/firebase';
 import { normalizeText, sanitizeUniformText } from '../lib/parser';
 import {
   formatWholesaleEntriesToPriceRaw,
@@ -333,7 +334,7 @@ export const WholesaleQuickEditModal: React.FC<WholesaleQuickEditModalProps> = (
         entries: parsedEntries,
       });
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Không thể lưu thay đổi giá sỉ.');
+      setErrorMsg(formatFirestoreErrorMessage(err, 'Không thể lưu thay đổi giá sỉ.'));
       setSaving(false);
     }
   };
@@ -348,7 +349,7 @@ export const WholesaleQuickEditModal: React.FC<WholesaleQuickEditModalProps> = (
         item: existingItem,
       });
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Không thể xóa mã khỏi nhà cung cấp.');
+      setErrorMsg(formatFirestoreErrorMessage(err, 'Không thể xóa mã khỏi nhà cung cấp.'));
       setDeleting(false);
     }
   };

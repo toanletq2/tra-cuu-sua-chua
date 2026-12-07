@@ -33,6 +33,7 @@ import {
   getCategoryIcon,
   getCategoryTheme,
 } from '../lib/colors';
+import { formatFirestoreErrorMessage } from '../lib/firebase';
 import {
   createCategory,
   deleteCategoryAndItems,
@@ -222,7 +223,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       onNotify(`Đã lưu & cập nhật ${savedCount} model cho danh mục "${selectedCategory.name}"`);
     } catch (err) {
       setActionError(
-        err instanceof Error ? err.message : 'Không thể lưu bảng giá. Vui lòng thử lại.'
+        formatFirestoreErrorMessage(err, 'Không thể lưu bảng giá. Vui lòng thử lại.')
       );
     } finally {
       setSavingPrices(false);
@@ -237,7 +238,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       onNotify('Đã khởi tạo 6 danh mục và bảng giá mẫu lên hệ thống');
     } catch (err) {
       setActionError(
-        err instanceof Error ? err.message : 'Không thể khởi tạo dữ liệu mẫu.'
+        formatFirestoreErrorMessage(err, 'Không thể khởi tạo dữ liệu mẫu.')
       );
     } finally {
       setSeeding(false);
@@ -258,7 +259,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setShowStoreSettings(false);
     } catch (err) {
       setActionError(
-        err instanceof Error ? err.message : 'Không thể lưu thông tin cửa hàng.'
+        formatFirestoreErrorMessage(err, 'Không thể lưu thông tin cửa hàng.')
       );
     } finally {
       setSavingSettings(false);
@@ -312,7 +313,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setShowAddCategory(false);
       setEditingCategoryId(null);
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Không thể lưu danh mục.');
+      setActionError(formatFirestoreErrorMessage(err, 'Không thể lưu danh mục.'));
     } finally {
       setSavingCategory(false);
     }
@@ -326,7 +327,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setConfirmDeleteId(null);
       onNotify('Đã xóa danh mục và các dòng giá liên quan');
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : 'Không thể xóa danh mục.');
+      setActionError(formatFirestoreErrorMessage(err, 'Không thể xóa danh mục.'));
     } finally {
       setDeletingCategory(false);
     }

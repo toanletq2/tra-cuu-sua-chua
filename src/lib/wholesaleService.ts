@@ -6,9 +6,7 @@ import {
   onSnapshot,
   query,
   serverTimestamp,
-  setDoc,
   Timestamp,
-  updateDoc,
   where,
   writeBatch,
 } from 'firebase/firestore';
@@ -21,12 +19,14 @@ import {
   WholesalePriceEntry,
   WholesaleSupplier,
 } from '../types';
-import {
-  isUsingSubAdminWriteKey,
-  requireWriteActorId,
-} from './accessService';
+import { requireWriteActorId } from './accessService';
+import { deriveWholesaleItemsFromSuppliers } from './cache';
 import { DEFAULT_STORE_SETTINGS } from './defaultData';
 import { db, handleFirestoreError, OperationType } from './firebase';
+import {
+  isKnownStoreSettingsExists,
+  markStoreSettingsExists,
+} from './firestoreService';
 import { createSafeSlugId, sanitizeUniformText } from './parser';
 import { DEFAULT_SUPPLIER_SEEDS } from './wholesaleDefaultData';
 import {
@@ -35,8 +35,6 @@ import {
   syncWholesaleRawTextOnDelete,
   syncWholesaleRawTextOnUpsert,
 } from './wholesaleParser';
-
-const CREATE_BATCH_SIZE = 8;
 
 function toDateOrNull(value: unknown): Date | null {
   if (value instanceof Timestamp) return value.toDate();
@@ -49,7 +47,12 @@ function requireAdminUid(): string {
 }
 
 async function checkStoreSettingsExists(): Promise<boolean> {
+  const known = isKnownStoreSettingsExists();
+  if (known !== null) {
+    return known;
+  }
   const snap = await getDoc(doc(db, 'settings', 'store'));
+  markStoreSettingsExists(snap.exists());
   return snap.exists();
 }
 
@@ -66,29 +69,6 @@ function appendStoreTouchToBatch(
     });
   } else {
     batch.set(ref, {
-      shopName: DEFAULT_STORE_SETTINGS.shopName.slice(0, VALIDATION_LIMITS.SHOP_NAME_MAX),
-      hotline: DEFAULT_STORE_SETTINGS.hotline.slice(0, VALIDATION_LIMITS.HOTLINE_MAX),
-      zaloFooter: DEFAULT_STORE_SETTINGS.zaloFooter.slice(0, VALIDATION_LIMITS.ZALO_FOOTER_MAX),
-      isPublic: true,
-      updatedAt: serverTimestamp(),
-      updatedBy: actorId,
-    });
-  }
-}
-
-/**
- * Bump /settings/store.updatedAt so all cached clients immediately detect wholesale updates.
- */
-async function touchStoreLastUpdated(actorId: string): Promise<void> {
-  const ref = doc(db, 'settings', 'store');
-  const snap = await getDoc(ref);
-  if (snap.exists()) {
-    await updateDoc(ref, {
-      updatedAt: serverTimestamp(),
-      updatedBy: actorId,
-    });
-  } else {
-    await setDoc(ref, {
       shopName: DEFAULT_STORE_SETTINGS.shopName.slice(0, VALIDATION_LIMITS.SHOP_NAME_MAX),
       hotline: DEFAULT_STORE_SETTINGS.hotline.slice(0, VALIDATION_LIMITS.HOTLINE_MAX),
       zaloFooter: DEFAULT_STORE_SETTINGS.zaloFooter.slice(0, VALIDATION_LIMITS.ZALO_FOOTER_MAX),
@@ -294,16 +274,24 @@ export async function fetchWholesaleItemsOnce(): Promise<WholesaleItem[]> {
 }
 
 /**
- * One-shot fetch of the complete wholesale catalog (suppliers + items) in parallel.
+ * One-shot fetch of the complete wholesale catalog:
+ * Reads ONLY the lightweight `wholesaleSuppliers` collection (~3-10 docs) and derives all `wholesaleItems`
+ * locally from `rawText` & `batteryRawText` (0 Firestore reads on `wholesaleItems`, ~99.5% read reduction).
+ * Automatically falls back to `fetchWholesaleItemsOnce()` ONLY if a legacy supplier has items with empty raw text.
  */
 export async function fetchWholesaleCatalogOnce(): Promise<{
   suppliers: WholesaleSupplier[];
   items: WholesaleItem[];
 }> {
-  const [suppliers, items] = await Promise.all([
-    fetchWholesaleSuppliersOnce(),
-    fetchWholesaleItemsOnce(),
-  ]);
+  const suppliers = await fetchWholesaleSuppliersOnce();
+  const hasMissingRawText = suppliers.some(
+    (s) =>
+      (s.itemCount > 0 && (!s.rawText || !s.rawText.trim())) ||
+      (s.batteryItemCount > 0 && (!s.batteryRawText || !s.batteryRawText.trim()))
+  );
+  const items = hasMissingRawText
+    ? await fetchWholesaleItemsOnce()
+    : deriveWholesaleItemsFromSuppliers(suppliers);
   return { suppliers, items };
 }
 
@@ -327,7 +315,9 @@ export async function createWholesaleSupplier(input: {
   const sortOrder = Math.max(0, Math.min(999, Math.floor(input.sortOrder)));
 
   try {
-    await setDoc(doc(db, 'wholesaleSuppliers', id), {
+    const storeExists = await checkStoreSettingsExists();
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'wholesaleSuppliers', id), {
       name: cleanName,
       note: cleanNote,
       sortOrder,
@@ -339,7 +329,9 @@ export async function createWholesaleSupplier(input: {
       updatedAt: serverTimestamp(),
       updatedBy: uid,
     });
-    await touchStoreLastUpdated(uid);
+    appendStoreTouchToBatch(batch, uid, storeExists);
+    await batch.commit();
+    markStoreSettingsExists(true);
     return id;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
@@ -368,14 +360,18 @@ export async function updateWholesaleSupplierMeta(
   const path = `wholesaleSuppliers/${supplierId}`;
 
   try {
-    await updateDoc(doc(db, 'wholesaleSuppliers', supplierId), {
+    const storeExists = await checkStoreSettingsExists();
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'wholesaleSuppliers', supplierId), {
       name: cleanName,
       note: cleanNote,
       sortOrder,
       updatedAt: serverTimestamp(),
       updatedBy: uid,
     });
-    await touchStoreLastUpdated(uid);
+    appendStoreTouchToBatch(batch, uid, storeExists);
+    await batch.commit();
+    markStoreSettingsExists(true);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -386,34 +382,12 @@ export async function deleteWholesaleSupplierAndItems(supplierId: string): Promi
   const path = `wholesaleSuppliers/${supplierId}`;
 
   try {
-    const snap = await getDocs(
-      query(collection(db, 'wholesaleItems'), where('sortOrder', '>=', 0))
-    );
-    const docsToDelete = snap.docs.filter((d) => d.data().supplierId === supplierId);
-    const needsSubAdminBatchTouch = isUsingSubAdminWriteKey();
-    let storeExists = needsSubAdminBatchTouch ? await checkStoreSettingsExists() : true;
-
-    for (let i = 0; i < docsToDelete.length; i += 390) {
-      const batch = writeBatch(db);
-      for (const itemDoc of docsToDelete.slice(i, i + 390)) {
-        batch.delete(itemDoc.ref);
-      }
-      if (needsSubAdminBatchTouch) {
-        appendStoreTouchToBatch(batch, actorId, storeExists);
-      }
-      await batch.commit();
-      storeExists = true;
-    }
-
+    const storeExists = await checkStoreSettingsExists();
     const supBatch = writeBatch(db);
     supBatch.delete(doc(db, 'wholesaleSuppliers', supplierId));
-    if (needsSubAdminBatchTouch) {
-      appendStoreTouchToBatch(supBatch, actorId, storeExists);
-    }
+    appendStoreTouchToBatch(supBatch, actorId, storeExists);
     await supBatch.commit();
-    if (!needsSubAdminBatchTouch) {
-      await touchStoreLastUpdated(actorId);
-    }
+    markStoreSettingsExists(true);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -421,7 +395,8 @@ export async function deleteWholesaleSupplierAndItems(supplierId: string): Promi
 
 /**
  * Save a supplier's wholesale price sheet for a specific partType ('screen' or 'battery').
- * Strictly replaces ONLY items of that partType for this supplier, leaving the other partType untouched.
+ * Atomically updates wholesaleSuppliers/{supplierId} + settings/store.updatedAt (0 reads, 2 writes).
+ * All connected devices receive the settings/store push in real time and re-parse from rawText/batteryRawText.
  */
 export async function saveWholesaleSupplierSheetByPartType(
   supplierId: string,
@@ -434,84 +409,36 @@ export async function saveWholesaleSupplierSheetByPartType(
     WHOLESALE_LIMITS.RAW_TEXT_MAX
   );
   const parsed = parseWholesaleRawTable(clampedRawText, partType);
+  const clampedCount = Math.min(parsed.items.length, WHOLESALE_LIMITS.ITEM_COUNT_MAX);
   const path = `wholesaleSuppliers/${supplierId}`;
 
   try {
-    const existingSnap = await getDocs(
-      query(collection(db, 'wholesaleItems'), where('sortOrder', '>=', 0))
-    );
-    const oldDocs = existingSnap.docs.filter((d) => {
-      const data = d.data();
-      const docPartType: WholesalePartType =
-        data.partType === 'battery' ? 'battery' : 'screen';
-      return data.supplierId === supplierId && docPartType === partType;
-    });
-
-    const needsSubAdminBatchTouch = isUsingSubAdminWriteKey();
-    let storeExists =
-      needsSubAdminBatchTouch && oldDocs.length > 0
-        ? await checkStoreSettingsExists()
-        : true;
-
-    for (let i = 0; i < oldDocs.length; i += 390) {
-      const delBatch = writeBatch(db);
-      for (const d of oldDocs.slice(i, i + 390)) {
-        delBatch.delete(d.ref);
-      }
-      if (needsSubAdminBatchTouch) {
-        appendStoreTouchToBatch(delBatch, uid, storeExists);
-      }
-      await delBatch.commit();
-      storeExists = true;
-    }
+    const storeExists = await checkStoreSettingsExists();
+    const batch = writeBatch(db);
+    const supplierRef = doc(db, 'wholesaleSuppliers', supplierId);
 
     if (partType === 'battery') {
-      await updateDoc(doc(db, 'wholesaleSuppliers', supplierId), {
+      batch.update(supplierRef, {
         batteryRawText: clampedRawText,
-        batteryItemCount: parsed.items.length,
+        batteryItemCount: clampedCount,
         batteryUpdatedAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
         updatedBy: uid,
       });
     } else {
-      await updateDoc(doc(db, 'wholesaleSuppliers', supplierId), {
+      batch.update(supplierRef, {
         rawText: clampedRawText,
-        itemCount: parsed.items.length,
+        itemCount: clampedCount,
         screenUpdatedAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
         updatedBy: uid,
       });
     }
 
-    const prefix = partType === 'battery' ? 'bat' : 'scr';
-    const batchStamp = Date.now().toString(36);
-    for (let i = 0; i < parsed.items.length; i += CREATE_BATCH_SIZE) {
-      const createBatch = writeBatch(db);
-      const slice = parsed.items.slice(i, i + CREATE_BATCH_SIZE);
-      slice.forEach((line, offset) => {
-        const idx = i + offset;
-        const itemId = `${supplierId}_${prefix}_${batchStamp}_${idx}`;
-        createBatch.set(doc(db, 'wholesaleItems', itemId), {
-          supplierId,
-          partType,
-          brand: line.brand,
-          brands: line.brands.slice(0, WHOLESALE_LIMITS.BRANDS_MAX),
-          primaryModel: line.primaryModel.slice(0, WHOLESALE_LIMITS.PRIMARY_MODEL_MAX),
-          displayModel: line.displayModel.slice(0, WHOLESALE_LIMITS.DISPLAY_MODEL_MAX),
-          sharedModels: line.sharedModels.slice(0, WHOLESALE_LIMITS.SHARED_MODELS_MAX),
-          groupName: line.groupName.slice(0, 120),
-          priceRaw: line.priceRaw.slice(0, WHOLESALE_LIMITS.PRICE_RAW_MAX),
-          entries: line.entries.slice(0, WHOLESALE_LIMITS.ENTRIES_MAX),
-          sortOrder: Math.min(idx, 5000),
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-          updatedBy: uid,
-        });
-      });
-      await createBatch.commit();
-    }
+    appendStoreTouchToBatch(batch, uid, storeExists);
+    await batch.commit();
+    markStoreSettingsExists(true);
 
-    await touchStoreLastUpdated(uid);
     return { savedCount: parsed.items.length };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -534,43 +461,52 @@ export async function saveWholesaleSupplierBatterySheet(
 
 /**
  * One-click seed of 3 sample wholesale suppliers (both Screen & Battery price sheets).
- * Creates/updates each parent supplier first, then writes child items in safe chunks of 8.
+ * Writes only the 3 supplier documents + touches /settings/store in 1 atomic batch (0 redundant wholesaleItems writes).
  */
 export async function seedDefaultWholesaleSuppliers(): Promise<void> {
   const uid = requireAdminUid();
-  const stamp = Date.now().toString(36);
 
-  for (const seed of DEFAULT_SUPPLIER_SEEDS) {
-    const parsedScreens = parseWholesaleRawTable(seed.rawText, 'screen');
-    const parsedBatteries = parseWholesaleRawTable(seed.batteryRawText, 'battery');
-    const supplierRef = doc(db, 'wholesaleSuppliers', seed.id);
-    const supplierPath = `wholesaleSuppliers/${seed.id}`;
+  try {
+    const storeExists = await checkStoreSettingsExists();
+    const existingSnaps = await Promise.all(
+      DEFAULT_SUPPLIER_SEEDS.map((seed) => getDoc(doc(db, 'wholesaleSuppliers', seed.id)))
+    );
 
-    try {
-      const existingSnap = await getDoc(supplierRef);
-      if (existingSnap.exists()) {
-        await updateDoc(supplierRef, {
+    const batch = writeBatch(db);
+    DEFAULT_SUPPLIER_SEEDS.forEach((seed, idx) => {
+      const parsedScreens = parseWholesaleRawTable(seed.rawText, 'screen');
+      const parsedBatteries = parseWholesaleRawTable(seed.batteryRawText, 'battery');
+      const supplierRef = doc(db, 'wholesaleSuppliers', seed.id);
+
+      if (existingSnaps[idx].exists()) {
+        batch.update(supplierRef, {
           name: seed.name,
           note: seed.note,
           sortOrder: seed.sortOrder,
           rawText: seed.rawText,
-          itemCount: parsedScreens.items.length,
+          itemCount: Math.min(parsedScreens.items.length, WHOLESALE_LIMITS.ITEM_COUNT_MAX),
           batteryRawText: seed.batteryRawText,
-          batteryItemCount: parsedBatteries.items.length,
+          batteryItemCount: Math.min(
+            parsedBatteries.items.length,
+            WHOLESALE_LIMITS.ITEM_COUNT_MAX
+          ),
           screenUpdatedAt: serverTimestamp(),
           batteryUpdatedAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
           updatedBy: uid,
         });
       } else {
-        await setDoc(supplierRef, {
+        batch.set(supplierRef, {
           name: seed.name,
           note: seed.note,
           sortOrder: seed.sortOrder,
           rawText: seed.rawText,
-          itemCount: parsedScreens.items.length,
+          itemCount: Math.min(parsedScreens.items.length, WHOLESALE_LIMITS.ITEM_COUNT_MAX),
           batteryRawText: seed.batteryRawText,
-          batteryItemCount: parsedBatteries.items.length,
+          batteryItemCount: Math.min(
+            parsedBatteries.items.length,
+            WHOLESALE_LIMITS.ITEM_COUNT_MAX
+          ),
           screenUpdatedAt: serverTimestamp(),
           batteryUpdatedAt: serverTimestamp(),
           createdAt: serverTimestamp(),
@@ -578,55 +514,20 @@ export async function seedDefaultWholesaleSuppliers(): Promise<void> {
           updatedBy: uid,
         });
       }
-    } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, supplierPath);
-    }
+    });
 
-    const combinedLines = [...parsedScreens.items, ...parsedBatteries.items];
-    for (let i = 0; i < combinedLines.length; i += CREATE_BATCH_SIZE) {
-      const batch = writeBatch(db);
-      const slice = combinedLines.slice(i, i + CREATE_BATCH_SIZE);
-      slice.forEach((line, offset) => {
-        const idx = i + offset;
-        const prefix = line.partType === 'battery' ? 'bat' : 'scr';
-        const itemId = `${seed.id}_${prefix}_${stamp}_${idx}`;
-        batch.set(doc(db, 'wholesaleItems', itemId), {
-          supplierId: seed.id,
-          partType: line.partType,
-          brand: line.brand,
-          brands: line.brands.slice(0, WHOLESALE_LIMITS.BRANDS_MAX),
-          primaryModel: line.primaryModel.slice(0, WHOLESALE_LIMITS.PRIMARY_MODEL_MAX),
-          displayModel: line.displayModel.slice(0, WHOLESALE_LIMITS.DISPLAY_MODEL_MAX),
-          sharedModels: line.sharedModels.slice(0, WHOLESALE_LIMITS.SHARED_MODELS_MAX),
-          groupName: line.groupName.slice(0, 120),
-          priceRaw: line.priceRaw.slice(0, WHOLESALE_LIMITS.PRICE_RAW_MAX),
-          entries: line.entries.slice(0, WHOLESALE_LIMITS.ENTRIES_MAX),
-          sortOrder: idx,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-          updatedBy: uid,
-        });
-      });
-
-      try {
-        await batch.commit();
-      } catch (error) {
-        handleFirestoreError(
-          error,
-          OperationType.CREATE,
-          `wholesaleItems/${seed.id}_${stamp}_${i}`
-        );
-      }
-    }
+    appendStoreTouchToBatch(batch, uid, storeExists);
+    await batch.commit();
+    markStoreSettingsExists(true);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'wholesaleSuppliers');
   }
-  await touchStoreLastUpdated(uid);
 }
 
 /**
  * Wholesale Inline Quick Edit / Add Quote (Admin-Only):
- * Atomically updates an existing wholesaleItems/{itemId} (or creates a new one when adding a supplier quote),
- * synchronizes the exact canonical line back into wholesaleSuppliers/{supplierId}.rawText or .batteryRawText,
- * and updates screenUpdatedAt / batteryUpdatedAt + updatedAt to serverTimestamp().
+ * Atomically updates wholesaleSuppliers/{supplierId}.rawText (or .batteryRawText), accurate itemCount,
+ * screenUpdatedAt/batteryUpdatedAt, and touches settings/store.updatedAt in 1 batch (0 reads, 2 writes).
  */
 export async function quickUpsertWholesaleItem(params: {
   supplier: WholesaleSupplier;
@@ -646,13 +547,10 @@ export async function quickUpsertWholesaleItem(params: {
     supplier,
     partType,
     existingItem,
-    allSupplierPartItems,
     brand,
-    brands,
     primaryModel,
     displayModel,
     sharedModels,
-    groupName,
   } = params;
 
   const cleanEntries = params.entries
@@ -685,11 +583,6 @@ export async function quickUpsertWholesaleItem(params: {
     .map((m) => sanitizeUniformText(m).trim().slice(0, 100))
     .filter(Boolean)
     .slice(0, WHOLESALE_LIMITS.SHARED_MODELS_MAX);
-  const cleanBrands = (brands.length > 0 ? brands : [brand]).slice(
-    0,
-    WHOLESALE_LIMITS.BRANDS_MAX
-  );
-  const cleanGroupName = sanitizeUniformText(groupName).trim().slice(0, 120);
   const priceRaw = formatWholesaleEntriesToPriceRaw(cleanEntries, partType);
 
   const currentRawText =
@@ -703,22 +596,21 @@ export async function quickUpsertWholesaleItem(params: {
     brand: existingItem ? existingItem.brand : brand,
     priceRaw,
   });
+  const nextItemCount = Math.min(
+    parseWholesaleRawTable(nextRawText, partType).items.length,
+    WHOLESALE_LIMITS.ITEM_COUNT_MAX
+  );
 
-  const batch = writeBatch(db);
-  const supplierRef = doc(db, 'wholesaleSuppliers', supplier.id);
-
-  if (existingItem) {
-    const itemRef = doc(db, 'wholesaleItems', existingItem.id);
-    batch.update(itemRef, {
-      priceRaw,
-      entries: cleanEntries,
-      updatedAt: serverTimestamp(),
-      updatedBy: uid,
-    });
+  const path = `wholesaleSuppliers/${supplier.id}`;
+  try {
+    const storeExists = await checkStoreSettingsExists();
+    const batch = writeBatch(db);
+    const supplierRef = doc(db, 'wholesaleSuppliers', supplier.id);
 
     if (partType === 'battery') {
       batch.update(supplierRef, {
         batteryRawText: nextRawText,
+        batteryItemCount: nextItemCount,
         batteryUpdatedAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
         updatedBy: uid,
@@ -726,79 +618,29 @@ export async function quickUpsertWholesaleItem(params: {
     } else {
       batch.update(supplierRef, {
         rawText: nextRawText,
+        itemCount: nextItemCount,
         screenUpdatedAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
         updatedBy: uid,
       });
     }
 
-    try {
-      await batch.commit();
-      await touchStoreLastUpdated(uid);
-    } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, `wholesaleItems/${existingItem.id}`);
-    }
-    return;
-  }
-
-  // Create a new wholesaleItem for this supplier
-  const prefix = partType === 'battery' ? 'bat' : 'scr';
-  const randSuffix = Math.random().toString(36).slice(2, 6);
-  const safeSupPrefix = supplier.id.slice(0, 72);
-  const newItemId = `${safeSupPrefix}_${prefix}_qe_${Date.now().toString(36)}_${randSuffix}`;
-  const nextSortOrder = Math.min(allSupplierPartItems.length, 5000);
-  const nextItemCount = Math.min(
-    allSupplierPartItems.length + 1,
-    WHOLESALE_LIMITS.ITEM_COUNT_MAX
-  );
-
-  batch.set(doc(db, 'wholesaleItems', newItemId), {
-    supplierId: supplier.id,
-    partType,
-    brand,
-    brands: cleanBrands,
-    primaryModel: cleanPrimaryModel,
-    displayModel: cleanDisplayModel,
-    sharedModels: cleanSharedModels,
-    groupName: cleanGroupName,
-    priceRaw,
-    entries: cleanEntries,
-    sortOrder: nextSortOrder,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-    updatedBy: uid,
-  });
-
-  if (partType === 'battery') {
-    batch.update(supplierRef, {
-      batteryRawText: nextRawText,
-      batteryItemCount: nextItemCount,
-      batteryUpdatedAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-      updatedBy: uid,
-    });
-  } else {
-    batch.update(supplierRef, {
-      rawText: nextRawText,
-      itemCount: nextItemCount,
-      screenUpdatedAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-      updatedBy: uid,
-    });
-  }
-
-  try {
+    appendStoreTouchToBatch(batch, uid, storeExists);
     await batch.commit();
-    await touchStoreLastUpdated(uid);
+    markStoreSettingsExists(true);
   } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `wholesaleItems/${newItemId}`);
+    handleFirestoreError(
+      error,
+      existingItem ? OperationType.UPDATE : OperationType.CREATE,
+      path
+    );
   }
 }
 
 /**
  * Wholesale Inline Quick Delete (Admin-Only):
- * Atomically deletes wholesaleItems/{itemId}, removes the corresponding line from
- * wholesaleSuppliers/{supplierId}.rawText or .batteryRawText, updates itemCount & timestamps.
+ * Atomically removes the line from wholesaleSuppliers/{supplierId}.rawText / .batteryRawText,
+ * updates itemCount & timestamps, and touches settings/store.updatedAt in 1 batch (0 reads, 2 writes).
  */
 export async function quickDeleteWholesaleItem(params: {
   supplier: WholesaleSupplier;
@@ -806,53 +648,46 @@ export async function quickDeleteWholesaleItem(params: {
   allSupplierPartItems: WholesaleItem[];
 }): Promise<void> {
   const uid = requireAdminUid();
-  const { supplier, item, allSupplierPartItems } = params;
+  const { supplier, item } = params;
   const partType: WholesalePartType =
     item.partType === 'battery' ? 'battery' : 'screen';
 
   const currentRawText =
     partType === 'battery' ? supplier.batteryRawText : supplier.rawText;
   const nextRawText = syncWholesaleRawTextOnDelete(currentRawText, item);
-  const nextCount = Math.max(
-    0,
-    allSupplierPartItems.filter((it) => it.id !== item.id).length
+  const nextCount = Math.min(
+    parseWholesaleRawTable(nextRawText, partType).items.length,
+    WHOLESALE_LIMITS.ITEM_COUNT_MAX
   );
 
-  const needsSubAdminBatchTouch = isUsingSubAdminWriteKey();
-  const storeExists = needsSubAdminBatchTouch ? await checkStoreSettingsExists() : true;
-
-  const batch = writeBatch(db);
-  batch.delete(doc(db, 'wholesaleItems', item.id));
-
-  const supplierRef = doc(db, 'wholesaleSuppliers', supplier.id);
-  if (partType === 'battery') {
-    batch.update(supplierRef, {
-      batteryRawText: nextRawText,
-      batteryItemCount: nextCount,
-      batteryUpdatedAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-      updatedBy: uid,
-    });
-  } else {
-    batch.update(supplierRef, {
-      rawText: nextRawText,
-      itemCount: nextCount,
-      screenUpdatedAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-      updatedBy: uid,
-    });
-  }
-
-  if (needsSubAdminBatchTouch) {
-    appendStoreTouchToBatch(batch, uid, storeExists);
-  }
-
+  const path = `wholesaleSuppliers/${supplier.id}`;
   try {
-    await batch.commit();
-    if (!needsSubAdminBatchTouch) {
-      await touchStoreLastUpdated(uid);
+    const storeExists = await checkStoreSettingsExists();
+    const batch = writeBatch(db);
+    const supplierRef = doc(db, 'wholesaleSuppliers', supplier.id);
+
+    if (partType === 'battery') {
+      batch.update(supplierRef, {
+        batteryRawText: nextRawText,
+        batteryItemCount: nextCount,
+        batteryUpdatedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+        updatedBy: uid,
+      });
+    } else {
+      batch.update(supplierRef, {
+        rawText: nextRawText,
+        itemCount: nextCount,
+        screenUpdatedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+        updatedBy: uid,
+      });
     }
+
+    appendStoreTouchToBatch(batch, uid, storeExists);
+    await batch.commit();
+    markStoreSettingsExists(true);
   } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, `wholesaleItems/${item.id}`);
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }

@@ -28,7 +28,7 @@ import {
   CompactSearchResultCard,
 } from './components/CategoryPriceBlock';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { OfflineIndicator } from './components/OfflineIndicator';
+import { OfflineIndicator, SyncIssueType } from './components/OfflineIndicator';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { QuickEditModal } from './components/QuickEditModal';
 import { WholesaleLookupView } from './components/WholesaleLookupView';
@@ -44,21 +44,31 @@ import {
   verifyPasswordAgainstConfig,
 } from './lib/accessService';
 import {
+  ACCESS_CONFIG_CACHE_KEY,
+  CATALOG_CACHE_KEY,
+  clearAdminUidCache,
   clearRecentSearches,
   isCacheVersionFresh,
+  loadAccessSettingsCache,
   loadCatalogCache,
   loadRecentSearches,
   loadWholesaleCache,
   saveCatalogCache,
   saveRecentSearchTerm,
   saveWholesaleCache,
+  updateCachedStoreSettings,
+  WHOLESALE_CACHE_KEY,
 } from './lib/cache';
 import { getCategoryIcon, getCategoryTheme } from './lib/colors';
 import {
   buildLocalFallbackCatalog,
   DEFAULT_STORE_SETTINGS,
 } from './lib/defaultData';
-import { auth } from './lib/firebase';
+import {
+  auth,
+  isFirestoreOfflineError,
+  isFirestoreQuotaError,
+} from './lib/firebase';
 import {
   checkIsAdminUser,
   fetchRetailCatalogOnce,
@@ -128,23 +138,31 @@ function PriceLookupApp() {
   const [isAuthorizedAdmin, setIsAuthorizedAdmin] = useState(false);
   const [checkingAdmin, setCheckingAdmin] = useState(false);
 
-  // 3-Tier Access Control state (Firestore access_settings/config + localStorage password session)
+  // Zero-read startup: synchronously hydrate access config, retail & wholesale caches from localStorage
+  const initialAccessCache = useMemo(() => loadAccessSettingsCache(), []);
+  const initialCache = useMemo(() => loadCatalogCache(), []);
+  const initialWholesaleCache = useMemo(() => loadWholesaleCache(), []);
+
+  // 3-Tier Access Control state (Firestore access_settings/config + localStorage cache & password session)
   const [accessSettings, setAccessSettings] = useState<AccessSettingsConfig>(
-    DEFAULT_ACCESS_SETTINGS
+    () => initialAccessCache ?? DEFAULT_ACCESS_SETTINGS
   );
-  const [accessSettingsLoaded, setAccessSettingsLoaded] = useState(false);
+  // Instant unlock when cached access config exists; still listens live for immediate password revocation
+  const [accessSettingsLoaded, setAccessSettingsLoaded] = useState<boolean>(() =>
+    Boolean(initialAccessCache)
+  );
+  const [accessSettingsVerifiedFromServer, setAccessSettingsVerifiedFromServer] =
+    useState<boolean>(false);
   const [passwordSession, setPasswordSession] = useState<StoredPasswordSession | null>(() =>
     loadStoredPasswordSession()
   );
   const [lockNotice, setLockNotice] = useState<string | null>(null);
 
-  // Zero-read startup: synchronously hydrate retail & wholesale caches from localStorage
-  const initialCache = useMemo(() => loadCatalogCache(), []);
-  const initialWholesaleCache = useMemo(() => loadWholesaleCache(), []);
   const [dbSettings, setDbSettings] = useState<StoreSettings | null>(
     () => initialCache?.settings ?? null
   );
   const [storeSettingsLoaded, setStoreSettingsLoaded] = useState(false);
+  const [storeSettingsFromServer, setStoreSettingsFromServer] = useState(false);
   const [dbCategories, setDbCategories] = useState<Category[]>(
     () => initialCache?.categories ?? []
   );
@@ -154,7 +172,10 @@ function PriceLookupApp() {
   const [loadingCatalog, setLoadingCatalog] = useState<boolean>(
     () => !(initialCache && initialCache.categories.length > 0)
   );
-  const [catalogError, setCatalogError] = useState<Error | null>(null);
+  // Non-blocking sync issue indicator (allows full lookup from local cache even when Firestore quota is exhausted)
+  const [syncIssue, setSyncIssue] = useState<SyncIssueType>(null);
+  const [syncAttemptKey, setSyncAttemptKey] = useState<number>(0);
+  const [retryingSync, setRetryingSync] = useState<boolean>(false);
 
   // Search-First state: activeCategoryId === null & empty query shows landing grid/list (not full list)
   const [categoryViewMode, setCategoryViewMode] = useState<CategoryViewMode>(() =>
@@ -208,6 +229,8 @@ function PriceLookupApp() {
   // Version refs track which settings/store.updatedAt timestamp each cache was synced against
   const dbSettingsRef = useRef<StoreSettings | null>(dbSettings);
   dbSettingsRef.current = dbSettings;
+  const dbCategoriesCountRef = useRef<number>(dbCategories.length);
+  dbCategoriesCountRef.current = dbCategories.length;
   const wholesaleSuppliersCountRef = useRef<number>(wholesaleSuppliers.length);
   wholesaleSuppliersCountRef.current = wholesaleSuppliers.length;
   const retailSyncedVersionRef = useRef<number | null>(
@@ -219,9 +242,11 @@ function PriceLookupApp() {
   );
   const wholesaleFetchedNullOnceRef = useRef<boolean>(false);
 
-  if (catalogError) {
-    throw catalogError;
-  }
+  const handleRetrySync = useCallback(() => {
+    setRetryingSync(true);
+    setSyncIssue(null);
+    setSyncAttemptKey((prev) => prev + 1);
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -310,27 +335,67 @@ function PriceLookupApp() {
     return () => unsubscribe();
   }, []);
 
-  // Keep ONLY 2 lightweight live listeners: settings/store (version beacon) & access_settings/config (instant revocation)
+  // Keep ONLY 2 lightweight live listeners: settings/store (version beacon) & access_settings/config (instant revocation).
+  // Both gracefully fall back to localStorage cache if Firestore quota is exhausted or device is offline.
   useEffect(() => {
     const unsubSettings = subscribeStoreSettings(
-      (s) => {
-        setDbSettings(s);
+      (s, meta) => {
+        const fromCache = Boolean(meta?.fromCache);
+        const incomingMs = s?.updatedAt ? s.updatedAt.getTime() : null;
+        const currentMs = dbSettingsRef.current?.updatedAt
+          ? dbSettingsRef.current.updatedAt.getTime()
+          : null;
+
+        // Avoid downgrading a newer localStorage cache with an older IndexedDB snapshot
+        if (
+          !fromCache ||
+          !dbSettingsRef.current ||
+          (incomingMs !== null && (currentMs === null || incomingMs >= currentMs))
+        ) {
+          setDbSettings(s);
+          if (s) {
+            updateCachedStoreSettings(s);
+          }
+        }
         setStoreSettingsLoaded(true);
+        if (!fromCache) {
+          setStoreSettingsFromServer(true);
+          setSyncIssue(null);
+          setRetryingSync(false);
+        }
       },
       (err) => {
         setStoreSettingsLoaded(true);
-        setCatalogError(err);
+        setLoadingCatalog(false);
+        setLoadingWholesale(false);
+        setRetryingSync(false);
+        if (isFirestoreQuotaError(err)) {
+          setSyncIssue('quota');
+        } else if (isFirestoreOfflineError(err)) {
+          setSyncIssue('offline');
+        }
       }
     );
 
     const unsubAccess = subscribeAccessSettings(
-      (cfg) => {
+      (cfg, meta) => {
         setAccessSettings(cfg);
         setAccessSettingsLoaded(true);
+        if (!meta?.fromCache) {
+          setAccessSettingsVerifiedFromServer(true);
+          setRetryingSync(false);
+          setSyncIssue((prev) => (prev === 'quota' || prev === 'offline' ? null : prev));
+        }
       },
       (err) => {
+        // Never wipe cached accessSettings or kick out existing sessions when quota is exhausted / offline
         setAccessSettingsLoaded(true);
-        showToast(err.message || 'Không thể tải cấu hình bảo mật truy cập.');
+        setRetryingSync(false);
+        if (isFirestoreQuotaError(err)) {
+          setSyncIssue('quota');
+        } else if (isFirestoreOfflineError(err)) {
+          setSyncIssue('offline');
+        }
       }
     );
 
@@ -338,7 +403,59 @@ function PriceLookupApp() {
       unsubSettings();
       unsubAccess();
     };
-  }, [showToast]);
+  }, [syncAttemptKey]);
+
+  // Safety timeout on first-ever visit so slow/offline networks never trap the user on the loading screen
+  useEffect(() => {
+    if (accessSettingsLoaded) return;
+    const timer = window.setTimeout(() => {
+      setAccessSettingsLoaded(true);
+    }, 3000);
+    return () => window.clearTimeout(timer);
+  }, [accessSettingsLoaded]);
+
+  // Auto-reconnect listeners when transitioning from offline back to online (never spams while quota-exhausted)
+  useEffect(() => {
+    const handleOnline = () => {
+      if (syncIssue === 'offline') {
+        setSyncAttemptKey((prev) => prev + 1);
+      }
+    };
+    window.addEventListener('online', handleOnline);
+    return () => window.removeEventListener('online', handleOnline);
+  }, [syncIssue]);
+
+  // Zero-read cross-tab cache sync when another tab on the same device refreshes catalog or access settings
+  useEffect(() => {
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key === CATALOG_CACHE_KEY) {
+        const latest = loadCatalogCache();
+        if (latest) {
+          if (latest.settings) setDbSettings(latest.settings);
+          setDbCategories(latest.categories);
+          setDbItems(latest.items);
+          retailSyncedVersionRef.current = latest.syncedVersionMs;
+          setLoadingCatalog(false);
+        }
+      } else if (e.key === WHOLESALE_CACHE_KEY) {
+        const latest = loadWholesaleCache();
+        if (latest) {
+          setWholesaleSuppliers(latest.suppliers);
+          setWholesaleItems(latest.items);
+          wholesaleSyncedVersionRef.current = latest.syncedVersionMs;
+          setLoadingWholesale(false);
+        }
+      } else if (e.key === ACCESS_CONFIG_CACHE_KEY) {
+        const latest = loadAccessSettingsCache();
+        if (latest) {
+          setAccessSettings(latest);
+          setAccessSettingsLoaded(true);
+        }
+      }
+    };
+    window.addEventListener('storage', handleStorage);
+    return () => window.removeEventListener('storage', handleStorage);
+  }, []);
 
   const isPrimaryAdmin = Boolean(user && isAuthorizedAdmin);
 
@@ -347,17 +464,23 @@ function PriceLookupApp() {
     [passwordSession, accessSettings]
   );
 
+  const trustOfflineLegacySession =
+    !accessSettingsVerifiedFromServer &&
+    !initialAccessCache &&
+    syncIssue !== null &&
+    Boolean(passwordSession);
+
   const isSubAdmin =
     !isPrimaryAdmin &&
     accessSettingsLoaded &&
     passwordSession?.role === 'sub_admin' &&
-    sessionValidation.valid;
+    (sessionValidation.valid || trustOfflineLegacySession);
 
   const isStaff =
     !isPrimaryAdmin &&
     accessSettingsLoaded &&
     passwordSession?.role === 'staff' &&
-    sessionValidation.valid;
+    (sessionValidation.valid || trustOfflineLegacySession);
 
   const canAdminister = isPrimaryAdmin || isSubAdmin;
   const isUnlocked = isPrimaryAdmin || isSubAdmin || isStaff;
@@ -384,6 +507,11 @@ function PriceLookupApp() {
     }
 
     if (!sessionValidation.valid) {
+      // Only revoke a stored session when accessSettings came from a real server sync or previously synced cache.
+      // Never lock out users just because Firestore quota was exhausted before initial config could load.
+      if (!accessSettingsVerifiedFromServer && !initialAccessCache) {
+        return;
+      }
       setActiveSubAdminWriteKey(null);
       clearStoredPasswordSession();
       setPasswordSession(null);
@@ -414,6 +542,8 @@ function PriceLookupApp() {
   }, [
     isPrimaryAdmin,
     accessSettingsLoaded,
+    accessSettingsVerifiedFromServer,
+    initialAccessCache,
     passwordSession,
     sessionValidation,
     routeIsAdmin,
@@ -432,7 +562,9 @@ function PriceLookupApp() {
     : null;
 
   // Version-synced Retail (IPHONE) fetch:
-  // Skips Firestore reads completely (0 reads) whenever local cache matches settings/store.updatedAt.
+  // 1) Skips Firestore reads completely (0 reads) whenever local cache is already at or ahead of settings/store.updatedAt.
+  // 2) When a price changes, fetches ONLY the ~6-15 lightweight `categories` docs (0 `priceItems` reads) & re-parses locally.
+  // 3) If Firestore quota is exhausted or offline, keeps showing cached data without crashing.
   useEffect(() => {
     if (!isUnlocked || !storeSettingsLoaded) return;
 
@@ -446,7 +578,17 @@ function PriceLookupApp() {
       return;
     }
 
+    // If quota is already exhausted or we only have an IndexedDB snapshot while local cache is populated, avoid doomed reads
+    if (
+      dbCategoriesCountRef.current > 0 &&
+      (syncIssue === 'quota' || !storeSettingsFromServer)
+    ) {
+      setLoadingCatalog(false);
+      return;
+    }
+
     let cancelled = false;
+    const prevVersionMs = retailSyncedVersionRef.current;
 
     fetchRetailCatalogOnce()
       .then(({ categories, items }) => {
@@ -454,6 +596,7 @@ function PriceLookupApp() {
         setDbCategories(categories);
         setDbItems(items);
         setLoadingCatalog(false);
+        setSyncIssue(null);
         retailSyncedVersionRef.current = serverVersionMs;
         if (serverVersionMs === null) {
           retailFetchedNullOnceRef.current = true;
@@ -464,23 +607,45 @@ function PriceLookupApp() {
           items,
           syncedVersionMs: serverVersionMs,
         });
+        if (
+          prevVersionMs !== null &&
+          serverVersionMs !== null &&
+          serverVersionMs > prevVersionMs
+        ) {
+          showToast('Đã đồng bộ bảng giá mới nhất');
+        }
       })
       .catch((err) => {
         if (cancelled) return;
         setLoadingCatalog(false);
-        setCatalogError(err instanceof Error ? err : new Error(String(err)));
+        if (isFirestoreQuotaError(err)) {
+          setSyncIssue('quota');
+        } else if (isFirestoreOfflineError(err)) {
+          setSyncIssue('offline');
+        } else if (dbCategoriesCountRef.current === 0) {
+          showToast('Không thể tải bảng giá từ máy chủ — đang hiển thị dữ liệu tạm.');
+        }
       });
 
     return () => {
       cancelled = true;
     };
-  }, [isUnlocked, storeSettingsLoaded, serverVersionMs]);
+  }, [
+    isUnlocked,
+    storeSettingsLoaded,
+    storeSettingsFromServer,
+    serverVersionMs,
+    syncIssue,
+    syncAttemptKey,
+    showToast,
+  ]);
 
   const needsWholesaleData = homeMode === 'wholesale' || routeIsAdmin;
 
   // Lazy + version-synced Wholesale (ANDROID) fetch:
   // 1) Never queries wholesale collections while user stays on IPHONE tab.
   // 2) When switching to ANDROID or Admin, skips Firestore reads if local cache matches settings/store.updatedAt.
+  // 3) When updated, fetches ONLY the ~3-10 `wholesaleSuppliers` docs (0 `wholesaleItems` reads) & re-parses locally.
   useEffect(() => {
     if (!isUnlocked || !storeSettingsLoaded || !needsWholesaleData) return;
 
@@ -494,7 +659,16 @@ function PriceLookupApp() {
       return;
     }
 
+    if (
+      wholesaleSuppliersCountRef.current > 0 &&
+      (syncIssue === 'quota' || !storeSettingsFromServer)
+    ) {
+      setLoadingWholesale(false);
+      return;
+    }
+
     let cancelled = false;
+    const prevVersionMs = wholesaleSyncedVersionRef.current;
     if (wholesaleSuppliersCountRef.current === 0) {
       setLoadingWholesale(true);
     }
@@ -505,6 +679,7 @@ function PriceLookupApp() {
         setWholesaleSuppliers(suppliers);
         setWholesaleItems(items);
         setLoadingWholesale(false);
+        setSyncIssue(null);
         wholesaleSyncedVersionRef.current = serverVersionMs;
         if (serverVersionMs === null) {
           wholesaleFetchedNullOnceRef.current = true;
@@ -514,21 +689,39 @@ function PriceLookupApp() {
           items,
           syncedVersionMs: serverVersionMs,
         });
+        if (
+          prevVersionMs !== null &&
+          serverVersionMs !== null &&
+          serverVersionMs > prevVersionMs
+        ) {
+          showToast('Đã đồng bộ bảng giá sỉ mới nhất');
+        }
       })
       .catch((err) => {
         if (cancelled) return;
         setLoadingWholesale(false);
-        showToast(
-          err instanceof Error
-            ? err.message
-            : 'Không thể tải dữ liệu bảng giá màn hình.'
-        );
+        if (isFirestoreQuotaError(err)) {
+          setSyncIssue('quota');
+        } else if (isFirestoreOfflineError(err)) {
+          setSyncIssue('offline');
+        } else if (wholesaleSuppliersCountRef.current === 0) {
+          showToast('Không thể tải dữ liệu bảng giá màn hình — đang dùng dữ liệu đã lưu.');
+        }
       });
 
     return () => {
       cancelled = true;
     };
-  }, [isUnlocked, storeSettingsLoaded, needsWholesaleData, serverVersionMs, showToast]);
+  }, [
+    isUnlocked,
+    storeSettingsLoaded,
+    storeSettingsFromServer,
+    needsWholesaleData,
+    serverVersionMs,
+    syncIssue,
+    syncAttemptKey,
+    showToast,
+  ]);
 
   // Local sample fallback ONLY when Firestore (and cache) has no categories yet
   const fallbackCatalog = useMemo(() => buildLocalFallbackCatalog(), []);
@@ -807,6 +1000,7 @@ function PriceLookupApp() {
     setEditingTarget(null);
     setActiveSubAdminWriteKey(null);
     clearStoredPasswordSession();
+    clearAdminUidCache();
     setPasswordSession(null);
     setLockNotice(null);
     if (auth.currentUser) {
@@ -881,6 +1075,11 @@ function PriceLookupApp() {
           noticeMessage={lockNotice}
           onSubmitPassword={handleSubmitLockPassword}
         />
+        <OfflineIndicator
+          syncIssue={syncIssue}
+          retrying={retryingSync}
+          onRetrySync={handleRetrySync}
+        />
         {toastMessage && (
           <div
             role="status"
@@ -917,6 +1116,11 @@ function PriceLookupApp() {
           onBackHome={() => navigateTo(false)}
           onSignOut={handleSignOutAll}
           onNotify={showToast}
+        />
+        <OfflineIndicator
+          syncIssue={syncIssue}
+          retrying={retryingSync}
+          onRetrySync={handleRetrySync}
         />
         {toastMessage && (
           <div
@@ -1550,6 +1754,12 @@ function PriceLookupApp() {
           {toastMessage}
         </div>
       )}
+
+      <OfflineIndicator
+        syncIssue={syncIssue}
+        retrying={retryingSync}
+        onRetrySync={handleRetrySync}
+      />
     </div>
   );
 }
@@ -1559,7 +1769,6 @@ export default function App() {
     <ErrorBoundary>
       <div className="pwa-status-bar" aria-hidden="true" />
       <PriceLookupApp />
-      <OfflineIndicator />
     </ErrorBoundary>
   );
 }

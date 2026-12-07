@@ -23,6 +23,7 @@ import {
   WholesalePartType,
   WholesaleSupplier,
 } from '../types';
+import { formatFirestoreErrorMessage } from '../lib/firebase';
 import { sanitizeUniformText } from '../lib/parser';
 import {
   formatRelativeFreshness,
@@ -211,7 +212,7 @@ export const WholesaleAdminPanel: React.FC<WholesaleAdminPanelProps> = ({
       }
     } catch (err) {
       setActionError(
-        err instanceof Error ? err.message : 'Không thể lưu bảng giá nhà cung cấp.'
+        formatFirestoreErrorMessage(err, 'Không thể lưu bảng giá nhà cung cấp.')
       );
     } finally {
       setSavingSheet(false);
@@ -226,7 +227,7 @@ export const WholesaleAdminPanel: React.FC<WholesaleAdminPanelProps> = ({
       onNotify('Đã khởi tạo 3 nhà cung cấp mẫu (đầy đủ Màn hình & Pin)');
     } catch (err) {
       setActionError(
-        err instanceof Error ? err.message : 'Không thể khởi tạo dữ liệu mẫu.'
+        formatFirestoreErrorMessage(err, 'Không thể khởi tạo dữ liệu mẫu.')
       );
     } finally {
       setSeeding(false);
@@ -282,7 +283,7 @@ export const WholesaleAdminPanel: React.FC<WholesaleAdminPanelProps> = ({
       setEditingSupplierId(null);
     } catch (err) {
       setActionError(
-        err instanceof Error ? err.message : 'Không thể lưu nhà cung cấp.'
+        formatFirestoreErrorMessage(err, 'Không thể lưu nhà cung cấp.')
       );
     } finally {
       setSavingSupplier(false);
@@ -298,7 +299,7 @@ export const WholesaleAdminPanel: React.FC<WholesaleAdminPanelProps> = ({
       onNotify('Đã xóa nhà cung cấp và toàn bộ bảng giá nhập liên quan');
     } catch (err) {
       setActionError(
-        err instanceof Error ? err.message : 'Không thể xóa nhà cung cấp.'
+        formatFirestoreErrorMessage(err, 'Không thể xóa nhà cung cấp.')
       );
     } finally {
       setDeletingSupplier(false);

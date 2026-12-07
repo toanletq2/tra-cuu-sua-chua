@@ -20,14 +20,18 @@ import {
   VALIDATION_LIMITS,
 } from '../types';
 import { DEFAULT_CATEGORY_SEEDS, DEFAULT_STORE_SETTINGS } from './defaultData';
+import { requireWriteActorId } from './accessService';
 import {
-  isUsingSubAdminWriteKey,
-  requireWriteActorId,
-} from './accessService';
+  derivePriceItemsFromCategories,
+  loadAdminUidCache,
+  saveAdminUidCache,
+} from './cache';
 import {
   BOOTSTRAP_ADMIN_EMAIL,
   db,
   handleFirestoreError,
+  isFirestoreOfflineError,
+  isFirestoreQuotaError,
   OperationType,
 } from './firebase';
 import {
@@ -39,6 +43,17 @@ import {
   syncRawTextOnItemDelete,
   syncRawTextOnItemUpdate,
 } from './parser';
+
+// Cached existence flag for /settings/store (avoids redundant getDoc reads before every write)
+let knownStoreSettingsExists: boolean | null = null;
+
+export function isKnownStoreSettingsExists(): boolean | null {
+  return knownStoreSettingsExists;
+}
+
+export function markStoreSettingsExists(exists: boolean): void {
+  knownStoreSettingsExists = exists;
+}
 
 function toDateOrNull(value: unknown): Date | null {
   if (value instanceof Timestamp) {
@@ -52,6 +67,7 @@ function toDateOrNull(value: unknown): Date | null {
 
 /**
  * Check if the currently signed-in Firebase user is an authorized Admin.
+ * Falls back to cached admin verification when Firestore is offline or quota-exhausted.
  */
 export async function checkIsAdminUser(
   uid: string,
@@ -65,21 +81,28 @@ export async function checkIsAdminUser(
   const adminPath = `admins/${uid}`;
   try {
     const snap = await getDoc(doc(db, 'admins', uid));
-    return snap.exists() && snap.data()?.role === 'admin';
+    const isAdmin = snap.exists() && snap.data()?.role === 'admin';
+    saveAdminUidCache(uid, isAdmin);
+    return isAdmin;
   } catch (error) {
     // Permission denied means user is not an admin
     if (error instanceof Error && error.message.toLowerCase().includes('permission')) {
+      saveAdminUidCache(uid, false);
       return false;
+    }
+    // During quota exhaustion or offline mode, trust last verified admin cache instead of locking out
+    if (isFirestoreQuotaError(error) || isFirestoreOfflineError(error)) {
+      return loadAdminUidCache(uid) ?? false;
     }
     handleFirestoreError(error, OperationType.GET, adminPath);
   }
 }
 
 /**
- * Subscribe to public StoreSettings at /settings/store.
+ * Subscribe to public StoreSettings at /settings/store (1 lightweight version beacon document).
  */
 export function subscribeStoreSettings(
-  onData: (settings: StoreSettings | null) => void,
+  onData: (settings: StoreSettings | null, meta?: { fromCache: boolean }) => void,
   onError?: (err: Error) => void
 ): () => void {
   const path = 'settings/store';
@@ -87,22 +110,29 @@ export function subscribeStoreSettings(
     doc(db, 'settings', 'store'),
     (snap) => {
       if (!snap.exists()) {
-        onData(null);
+        if (!snap.metadata.fromCache) {
+          knownStoreSettingsExists = false;
+        }
+        onData(null, { fromCache: snap.metadata.fromCache });
         return;
       }
+      knownStoreSettingsExists = true;
       const d = snap.data();
       // Ignore transient local optimistic snapshot while serverTimestamp() is pending
       if (snap.metadata.hasPendingWrites && !d.updatedAt) {
         return;
       }
-      onData({
-        shopName: String(d.shopName || DEFAULT_STORE_SETTINGS.shopName),
-        hotline: String(d.hotline || ''),
-        zaloFooter: String(d.zaloFooter || ''),
-        isPublic: Boolean(d.isPublic),
-        updatedAt: toDateOrNull(d.updatedAt),
-        updatedBy: d.updatedBy ? String(d.updatedBy) : undefined,
-      });
+      onData(
+        {
+          shopName: String(d.shopName || DEFAULT_STORE_SETTINGS.shopName),
+          hotline: String(d.hotline || ''),
+          zaloFooter: String(d.zaloFooter || ''),
+          isPublic: Boolean(d.isPublic),
+          updatedAt: toDateOrNull(d.updatedAt),
+          updatedBy: d.updatedBy ? String(d.updatedBy) : undefined,
+        },
+        { fromCache: snap.metadata.fromCache }
+      );
     },
     (error) => {
       try {
@@ -263,16 +293,22 @@ export async function fetchPriceItemsOnce(): Promise<PriceItem[]> {
 }
 
 /**
- * One-shot fetch of the complete retail catalog (categories + priceItems) in parallel.
+ * One-shot fetch of the complete retail catalog:
+ * Reads ONLY the lightweight `categories` collection (~6-15 docs) and derives all `priceItems`
+ * locally from `category.rawText` (0 Firestore reads on `priceItems`, ~99% read reduction).
+ * Automatically falls back to `fetchPriceItemsOnce()` ONLY if a legacy category has `itemCount > 0` with empty `rawText`.
  */
 export async function fetchRetailCatalogOnce(): Promise<{
   categories: Category[];
   items: PriceItem[];
 }> {
-  const [categories, items] = await Promise.all([
-    fetchCategoriesOnce(),
-    fetchPriceItemsOnce(),
-  ]);
+  const categories = await fetchCategoriesOnce();
+  const hasMissingRawText = categories.some(
+    (c) => c.itemCount > 0 && (!c.rawText || !c.rawText.trim())
+  );
+  const items = hasMissingRawText
+    ? await fetchPriceItemsOnce()
+    : derivePriceItemsFromCategories(categories);
   return { categories, items };
 }
 
@@ -281,8 +317,12 @@ function requireAdminUid(): string {
 }
 
 async function checkStoreSettingsExists(): Promise<boolean> {
+  if (knownStoreSettingsExists !== null) {
+    return knownStoreSettingsExists;
+  }
   const snap = await getDoc(doc(db, 'settings', 'store'));
-  return snap.exists();
+  knownStoreSettingsExists = snap.exists();
+  return knownStoreSettingsExists;
 }
 
 function appendStoreTouchToBatch(
@@ -335,8 +375,8 @@ export async function saveStoreSettings(input: {
 
   try {
     const ref = doc(db, 'settings', 'store');
-    const existingSnap = await getDoc(ref);
-    if (existingSnap.exists()) {
+    const exists = await checkStoreSettingsExists();
+    if (exists) {
       await updateDoc(ref, {
         shopName: payload.shopName,
         hotline: payload.hotline,
@@ -346,6 +386,7 @@ export async function saveStoreSettings(input: {
       });
     } else {
       await setDoc(ref, payload);
+      knownStoreSettingsExists = true;
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
@@ -353,34 +394,7 @@ export async function saveStoreSettings(input: {
 }
 
 /**
- * Touch /settings/store.updatedAt whenever prices are updated so footer timestamp stays accurate.
- */
-async function touchStoreLastUpdated(
-  uid: string,
-  currentSettings: StoreSettings | null
-): Promise<void> {
-  const ref = doc(db, 'settings', 'store');
-  const snap = await getDoc(ref);
-  if (snap.exists()) {
-    await updateDoc(ref, {
-      updatedAt: serverTimestamp(),
-      updatedBy: uid,
-    });
-  } else {
-    const base = currentSettings ?? DEFAULT_STORE_SETTINGS;
-    await setDoc(ref, {
-      shopName: base.shopName.slice(0, VALIDATION_LIMITS.SHOP_NAME_MAX),
-      hotline: base.hotline.slice(0, VALIDATION_LIMITS.HOTLINE_MAX),
-      zaloFooter: base.zaloFooter.slice(0, VALIDATION_LIMITS.ZALO_FOOTER_MAX),
-      isPublic: true,
-      updatedAt: serverTimestamp(),
-      updatedBy: uid,
-    });
-  }
-}
-
-/**
- * Create a new category document.
+ * Create a new category document and atomically bump settings/store.updatedAt (0 reads, 2 writes).
  */
 export async function createCategory(input: {
   name: string;
@@ -397,7 +411,9 @@ export async function createCategory(input: {
   const sortOrder = Math.max(0, Math.min(999, Math.floor(input.sortOrder)));
 
   try {
-    await setDoc(doc(db, 'categories', id), {
+    const storeExists = await checkStoreSettingsExists();
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'categories', id), {
       name: cleanName,
       color: input.color,
       sortOrder,
@@ -408,7 +424,9 @@ export async function createCategory(input: {
       updatedAt: serverTimestamp(),
       updatedBy: uid,
     });
-    await touchStoreLastUpdated(uid, null);
+    appendStoreTouchToBatch(batch, uid, storeExists, null);
+    await batch.commit();
+    knownStoreSettingsExists = true;
     return id;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
@@ -416,7 +434,7 @@ export async function createCategory(input: {
 }
 
 /**
- * Update category metadata (name, color, sortOrder).
+ * Update category metadata (name, color, sortOrder) and atomically bump settings/store.updatedAt (0 reads, 2 writes).
  */
 export async function updateCategoryMeta(
   categoryId: string,
@@ -435,21 +453,26 @@ export async function updateCategoryMeta(
   const path = `categories/${categoryId}`;
 
   try {
-    await updateDoc(doc(db, 'categories', categoryId), {
+    const storeExists = await checkStoreSettingsExists();
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'categories', categoryId), {
       name: cleanName,
       color: input.color,
       sortOrder,
       updatedAt: serverTimestamp(),
       updatedBy: uid,
     });
-    await touchStoreLastUpdated(uid, null);
+    appendStoreTouchToBatch(batch, uid, storeExists, null);
+    await batch.commit();
+    knownStoreSettingsExists = true;
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
 /**
- * Delete a category and all of its child priceItems in chunked batches.
+ * Delete a category and atomically bump settings/store.updatedAt (0 reads, 2 writes).
+ * Because clients derive price items from categories.rawText, no expensive full-collection priceItems scan/delete is needed.
  */
 export async function deleteCategoryAndItems(
   categoryId: string,
@@ -459,46 +482,20 @@ export async function deleteCategoryAndItems(
   const path = `categories/${categoryId}`;
 
   try {
-    const existingQuery = query(
-      collection(db, 'priceItems'),
-      where('isPublic', '==', true)
-    );
-    const snap = await getDocs(existingQuery);
-    const docsToDelete = snap.docs.filter((d) => d.data().categoryId === categoryId);
-
-    const needsSubAdminBatchTouch = isUsingSubAdminWriteKey();
-    let storeExists = needsSubAdminBatchTouch ? await checkStoreSettingsExists() : true;
-
-    // Delete price items in chunks of 390 (leaves room for atomic settings/store touch)
-    for (let i = 0; i < docsToDelete.length; i += 390) {
-      const batch = writeBatch(db);
-      for (const itemDoc of docsToDelete.slice(i, i + 390)) {
-        batch.delete(itemDoc.ref);
-      }
-      if (needsSubAdminBatchTouch) {
-        appendStoreTouchToBatch(batch, uid, storeExists, currentSettings);
-      }
-      await batch.commit();
-      storeExists = true;
-    }
-
+    const storeExists = await checkStoreSettingsExists();
     const catBatch = writeBatch(db);
     catBatch.delete(doc(db, 'categories', categoryId));
-    if (needsSubAdminBatchTouch) {
-      appendStoreTouchToBatch(catBatch, uid, storeExists, currentSettings);
-    }
+    appendStoreTouchToBatch(catBatch, uid, storeExists, currentSettings);
     await catBatch.commit();
-
-    if (!needsSubAdminBatchTouch) {
-      await touchStoreLastUpdated(uid, currentSettings);
-    }
+    knownStoreSettingsExists = true;
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 
 /**
- * Save raw text for a category AND atomically replace all parsed priceItems for that category.
+ * Save raw text for a category and atomically bump settings/store.updatedAt (0 reads, 2 writes).
+ * All connected devices receive the settings/store version push in real time and refresh only the lightweight categories collection.
  */
 export async function saveCategoryPriceTable(
   categoryId: string,
@@ -511,68 +508,17 @@ export async function saveCategoryPriceTable(
   const path = `categories/${categoryId}`;
 
   try {
-    // 1. Fetch existing items belonging to this category (single-field index safe)
-    const existingQuery = query(
-      collection(db, 'priceItems'),
-      where('isPublic', '==', true)
-    );
-    const existingSnap = await getDocs(existingQuery);
-    const categoryOldDocs = existingSnap.docs.filter(
-      (d) => d.data().categoryId === categoryId
-    );
-
-    // 2. Delete old items in safe chunks of 390 (with atomic store touch when Sub-Admin)
-    const needsSubAdminBatchTouch = isUsingSubAdminWriteKey();
-    let storeExists =
-      needsSubAdminBatchTouch && categoryOldDocs.length > 0
-        ? await checkStoreSettingsExists()
-        : true;
-    for (let i = 0; i < categoryOldDocs.length; i += 390) {
-      const delBatch = writeBatch(db);
-      for (const d of categoryOldDocs.slice(i, i + 390)) {
-        delBatch.delete(d.ref);
-      }
-      if (needsSubAdminBatchTouch) {
-        appendStoreTouchToBatch(delBatch, uid, storeExists, currentSettings);
-      }
-      await delBatch.commit();
-      storeExists = true;
-    }
-
-    // 3. Update category document with rawText & itemCount
-    await updateDoc(doc(db, 'categories', categoryId), {
+    const storeExists = await checkStoreSettingsExists();
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'categories', categoryId), {
       rawText: clampedRawText,
-      itemCount: parsed.items.length,
+      itemCount: Math.min(parsed.items.length, VALIDATION_LIMITS.CATEGORY_ITEM_COUNT_MAX),
       updatedAt: serverTimestamp(),
       updatedBy: uid,
     });
-
-    // 4. Write new parsed items in chunks of 400
-    const batchStamp = Date.now().toString(36);
-    for (let i = 0; i < parsed.items.length; i += 400) {
-      const createBatch = writeBatch(db);
-      const slice = parsed.items.slice(i, i + 400);
-      slice.forEach((line, offset) => {
-        const idx = i + offset;
-        const itemId = `${categoryId}_${batchStamp}_${idx}`;
-        createBatch.set(doc(db, 'priceItems', itemId), {
-          categoryId,
-          groupName: line.groupName.slice(0, VALIDATION_LIMITS.GROUP_NAME_MAX),
-          modelName: line.modelName.slice(0, VALIDATION_LIMITS.MODEL_NAME_MAX),
-          priceRaw: line.priceRaw.slice(0, VALIDATION_LIMITS.PRICE_RAW_MAX),
-          prices: line.prices.slice(0, VALIDATION_LIMITS.PRICE_TIERS_MAX_COUNT),
-          sortOrder: Math.min(idx, VALIDATION_LIMITS.SORT_ORDER_MAX),
-          isPublic: true,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-          updatedBy: uid,
-        });
-      });
-      await createBatch.commit();
-    }
-
-    // 5. Update global store lastUpdated timestamp
-    await touchStoreLastUpdated(uid, currentSettings);
+    appendStoreTouchToBatch(batch, uid, storeExists, currentSettings);
+    await batch.commit();
+    knownStoreSettingsExists = true;
 
     return { savedCount: parsed.items.length };
   } catch (error) {
@@ -582,61 +528,33 @@ export async function saveCategoryPriceTable(
 
 /**
  * One-click seed of the realistic Vietnamese default catalog into Firestore for a new Admin.
+ * Writes only the 6 category documents + /settings/store in 1 atomic batch (0 redundant priceItems docs).
  */
 export async function seedDefaultCatalogToFirestore(): Promise<void> {
   const uid = requireAdminUid();
 
   try {
-    // 1. Ensure /settings/store exists
-    const settingsRef = doc(db, 'settings', 'store');
-    const settingsSnap = await getDoc(settingsRef);
-    if (!settingsSnap.exists()) {
-      await setDoc(settingsRef, {
-        shopName: DEFAULT_STORE_SETTINGS.shopName,
-        hotline: DEFAULT_STORE_SETTINGS.hotline,
-        zaloFooter: DEFAULT_STORE_SETTINGS.zaloFooter,
-        isPublic: true,
-        updatedAt: serverTimestamp(),
-        updatedBy: uid,
-      });
-    }
+    const storeExists = await checkStoreSettingsExists();
+    const batch = writeBatch(db);
 
-    // 2. Write each category + its parsed items atomically per category
-    const stamp = Date.now().toString(36);
     for (const seed of DEFAULT_CATEGORY_SEEDS) {
       const parsed = parseRawPriceTable(seed.rawText);
-      const batch = writeBatch(db);
       batch.set(doc(db, 'categories', seed.id), {
         name: seed.name,
         color: seed.color,
         sortOrder: seed.sortOrder,
         rawText: seed.rawText,
-        itemCount: parsed.items.length,
+        itemCount: Math.min(parsed.items.length, VALIDATION_LIMITS.CATEGORY_ITEM_COUNT_MAX),
         isPublic: true,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
         updatedBy: uid,
       });
-
-      parsed.items.forEach((line, idx) => {
-        const itemId = `${seed.id}_${stamp}_${idx}`;
-        batch.set(doc(db, 'priceItems', itemId), {
-          categoryId: seed.id,
-          groupName: line.groupName,
-          modelName: line.modelName,
-          priceRaw: line.priceRaw,
-          prices: line.prices,
-          sortOrder: idx,
-          isPublic: true,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-          updatedBy: uid,
-        });
-      });
-
-      await batch.commit();
     }
-    await touchStoreLastUpdated(uid, null);
+
+    appendStoreTouchToBatch(batch, uid, storeExists, null);
+    await batch.commit();
+    knownStoreSettingsExists = true;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'categories');
   }
@@ -644,8 +562,7 @@ export async function seedDefaultCatalogToFirestore(): Promise<void> {
 
 /**
  * Quick Inline Edit (Admin):
- * Atomically updates priceItems/{itemId}, synchronizes the corresponding line back into
- * categories/{categoryId}.rawText (2-way sync), and updates settings/store.updatedAt.
+ * Atomically updates categories/{categoryId}.rawText + itemCount and touches settings/store.updatedAt (0 reads, 2 writes).
  */
 export async function quickUpdatePriceItem(params: {
   item: PriceItem;
@@ -688,25 +605,24 @@ export async function quickUpdatePriceItem(params: {
     cleanPriceRaw,
     updatedCategoryItems
   );
+  const nextCount = Math.min(
+    parseRawPriceTable(nextRawText).items.length,
+    VALIDATION_LIMITS.CATEGORY_ITEM_COUNT_MAX
+  );
 
-  const path = `priceItems/${item.id}`;
+  const path = `categories/${category.id}`;
   try {
+    const storeExists = await checkStoreSettingsExists();
     const batch = writeBatch(db);
-    batch.update(doc(db, 'priceItems', item.id), {
-      modelName: cleanModel,
-      priceRaw: cleanPriceRaw,
-      prices: cleanPrices,
-      updatedAt: serverTimestamp(),
-      updatedBy: uid,
-    });
     batch.update(doc(db, 'categories', category.id), {
       rawText: nextRawText,
+      itemCount: nextCount,
       updatedAt: serverTimestamp(),
       updatedBy: uid,
     });
+    appendStoreTouchToBatch(batch, uid, storeExists, currentSettings);
     await batch.commit();
-
-    await touchStoreLastUpdated(uid, currentSettings);
+    knownStoreSettingsExists = true;
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -714,8 +630,7 @@ export async function quickUpdatePriceItem(params: {
 
 /**
  * Quick Inline Delete (Admin):
- * Atomically deletes priceItems/{itemId}, removes the corresponding line from
- * categories/{categoryId}.rawText, updates itemCount, and touches settings/store.updatedAt.
+ * Atomically removes the line from categories/{categoryId}.rawText, updates itemCount, and touches settings/store.updatedAt (0 reads, 2 writes).
  */
 export async function quickDeletePriceItem(params: {
   item: PriceItem;
@@ -732,20 +647,24 @@ export async function quickDeletePriceItem(params: {
     item,
     remainingItems
   );
+  const nextCount = Math.min(
+    parseRawPriceTable(nextRawText).items.length,
+    VALIDATION_LIMITS.CATEGORY_ITEM_COUNT_MAX
+  );
 
-  const path = `priceItems/${item.id}`;
+  const path = `categories/${category.id}`;
   try {
     const storeExists = await checkStoreSettingsExists();
     const batch = writeBatch(db);
-    batch.delete(doc(db, 'priceItems', item.id));
     batch.update(doc(db, 'categories', category.id), {
       rawText: nextRawText,
-      itemCount: remainingItems.length,
+      itemCount: nextCount,
       updatedAt: serverTimestamp(),
       updatedBy: uid,
     });
     appendStoreTouchToBatch(batch, uid, storeExists, currentSettings);
     await batch.commit();
+    knownStoreSettingsExists = true;
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
