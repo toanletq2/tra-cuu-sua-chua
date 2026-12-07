@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
-  BatteryCharging,
   Check,
   Clock,
   Database,
@@ -33,7 +32,6 @@ import {
 import {
   createWholesaleSupplier,
   deleteWholesaleSupplierAndItems,
-  saveWholesaleSupplierBatterySheet,
   saveWholesaleSupplierPriceSheet,
   seedDefaultWholesaleSuppliers,
   updateWholesaleSupplierMeta,
@@ -49,9 +47,8 @@ export const WholesaleAdminPanel: React.FC<WholesaleAdminPanelProps> = ({
   onNotify,
 }) => {
   const [selectedSupplierId, setSelectedSupplierId] = useState<string>('');
-  const [activePartTab, setActivePartTab] = useState<WholesalePartType>('screen');
+  const activePartTab: WholesalePartType = 'screen';
   const [screenDraft, setScreenDraft] = useState<string>('');
-  const [batteryDraft, setBatteryDraft] = useState<string>('');
   const [autoNormalizeOnSave, setAutoNormalizeOnSave] = useState<boolean>(true);
   const [savingSheet, setSavingSheet] = useState(false);
   const [seeding, setSeeding] = useState(false);
@@ -76,7 +73,6 @@ export const WholesaleAdminPanel: React.FC<WholesaleAdminPanelProps> = ({
     if (suppliers.length === 0) {
       setSelectedSupplierId('');
       setScreenDraft('');
-      setBatteryDraft('');
       return;
     }
     const exists = suppliers.some((s) => s.id === selectedSupplierId);
@@ -84,7 +80,6 @@ export const WholesaleAdminPanel: React.FC<WholesaleAdminPanelProps> = ({
       const first = suppliers[0];
       setSelectedSupplierId(first.id);
       setScreenDraft(first.rawText);
-      setBatteryDraft(first.batteryRawText || '');
     }
   }, [suppliers, selectedSupplierId]);
 
@@ -96,33 +91,22 @@ export const WholesaleAdminPanel: React.FC<WholesaleAdminPanelProps> = ({
   const handleSelectSupplier = (sup: WholesaleSupplier) => {
     setSelectedSupplierId(sup.id);
     setScreenDraft(sup.rawText);
-    setBatteryDraft(sup.batteryRawText || '');
     setActionError(null);
     setConfirmDeleteId(null);
   };
 
-  const activeDraft = activePartTab === 'battery' ? batteryDraft : screenDraft;
+  const activeDraft = screenDraft;
   const setActiveDraft = (val: string) => {
-    if (activePartTab === 'battery') setBatteryDraft(val);
-    else setScreenDraft(val);
+    setScreenDraft(val);
   };
 
-  const savedSourceForActiveTab = selectedSupplier
-    ? activePartTab === 'battery'
-      ? selectedSupplier.batteryRawText || ''
-      : selectedSupplier.rawText
-    : '';
+  const savedSourceForActiveTab = selectedSupplier ? selectedSupplier.rawText : '';
 
   const hasUnsavedChanges = selectedSupplier
     ? activeDraft !== savedSourceForActiveTab
     : false;
 
-  const hasUnsavedScreen = selectedSupplier
-    ? screenDraft !== selectedSupplier.rawText
-    : false;
-  const hasUnsavedBattery = selectedSupplier
-    ? batteryDraft !== (selectedSupplier.batteryRawText || '')
-    : false;
+  const hasUnsavedScreen = hasUnsavedChanges;
 
   /**
    * Plain-text paste sanitizer:
@@ -193,23 +177,13 @@ export const WholesaleAdminPanel: React.FC<WholesaleAdminPanelProps> = ({
     }
 
     try {
-      if (activePartTab === 'battery') {
-        const { savedCount } = await saveWholesaleSupplierBatterySheet(
-          selectedSupplier.id,
-          finalText
-        );
-        onNotify(
-          `Đã lưu ${savedCount} dòng giá sỉ Pin cho "${selectedSupplier.name}"`
-        );
-      } else {
-        const { savedCount } = await saveWholesaleSupplierPriceSheet(
-          selectedSupplier.id,
-          finalText
-        );
-        onNotify(
-          `Đã lưu ${savedCount} dòng giá sỉ Màn hình cho "${selectedSupplier.name}"`
-        );
-      }
+      const { savedCount } = await saveWholesaleSupplierPriceSheet(
+        selectedSupplier.id,
+        finalText
+      );
+      onNotify(
+        `Đã lưu ${savedCount} dòng giá sỉ Màn hình cho "${selectedSupplier.name}"`
+      );
     } catch (err) {
       setActionError(
         formatFirestoreErrorMessage(err, 'Không thể lưu bảng giá nhà cung cấp.')
@@ -224,7 +198,7 @@ export const WholesaleAdminPanel: React.FC<WholesaleAdminPanelProps> = ({
     setActionError(null);
     try {
       await seedDefaultWholesaleSuppliers();
-      onNotify('Đã khởi tạo 3 nhà cung cấp mẫu (đầy đủ Màn hình & Pin)');
+      onNotify('Đã khởi tạo 3 nhà cung cấp mẫu (đầy đủ bảng giá Màn hình)');
     } catch (err) {
       setActionError(
         formatFirestoreErrorMessage(err, 'Không thể khởi tạo dữ liệu mẫu.')
@@ -276,7 +250,6 @@ export const WholesaleAdminPanel: React.FC<WholesaleAdminPanelProps> = ({
         });
         setSelectedSupplierId(newId);
         setScreenDraft('');
-        setBatteryDraft('');
         onNotify(`Đã thêm nhà cung cấp "${supNameInput.trim()}"`);
       }
       setShowSupplierForm(false);
@@ -307,24 +280,7 @@ export const WholesaleAdminPanel: React.FC<WholesaleAdminPanelProps> = ({
   };
 
   const pasteSampleSnippet = () => {
-    const sample =
-      activePartTab === 'battery'
-        ? `iPhone:
-ip 11: 135k (EU) - 185k (DLC)
-ip 12pm: 165k - 210k
-ip 13pm: 195k (không cổ) - 275k (sàng cổ)
-
-Samsung:
-ss a50/a50s/a30s: 95k
-ss a12: 90k (thường) - 130k (zin)
-
-Oppo / Realme:
-op a15 / rm c11 2021: 85k
-
-Xiaomi / Vivo:
-rmn11: 110k (chuẩn) - 150k (Deji)
-vv y20: 90k`
-        : `iPhone:
+    const sample = `iPhone:
 ip 12pm: 350k JK - 850k GX - 1400k Zin
 ip 13pm: 450k JK - 1050k GX - 2600k Zin bóc máy
 
@@ -339,8 +295,6 @@ vv y20/y20s: 175k incell - 260k zin`;
 
     setActiveDraft(activeDraft.trim() ? `${activeDraft.trim()}\n\n${sample}` : sample);
   };
-
-  const isBatteryTab = activePartTab === 'battery';
 
   return (
     <div className="space-y-4">
@@ -370,7 +324,7 @@ vv y20/y20s: 175k incell - 260k zin`;
             </h2>
             <p className="text-sm text-slate-600 mt-1">
               Bạn có thể khởi tạo nhanh 3 nhà cung cấp mẫu (<strong>LK Hùng Phong</strong>,{' '}
-              <strong>NCC A Khải</strong>, <strong>LK Lê Tín</strong>) đầy đủ bảng giá Màn hình & Pin để dùng thử ngay.
+              <strong>NCC A Khải</strong>, <strong>LK Lê Tín</strong>) đầy đủ bảng giá Màn hình để dùng thử ngay.
             </p>
           </div>
           <button
@@ -392,7 +346,7 @@ vv y20/y20s: 175k incell - 260k zin`;
             <div>
               <h2 className="text-base font-bold text-slate-900">Nhà cung cấp (NCC)</h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Chọn NCC để dán bảng giá Màn hình / Pin
+                Chọn NCC để dán bảng giá Màn hình
               </p>
             </div>
             <button
@@ -539,10 +493,6 @@ vv y20/y20s: 175k incell - 260k zin`;
                               {sup.itemCount} màn
                             </span>
                             <span>·</span>
-                            <span className="text-emerald-700 font-semibold">
-                              {sup.batteryItemCount} pin
-                            </span>
-                            <span>·</span>
                             <span
                               className={`inline-flex items-center gap-0.5 ${
                                 freshness.isStale ? 'text-amber-700 font-semibold' : ''
@@ -613,12 +563,12 @@ vv y20/y20s: 175k incell - 260k zin`;
           {!selectedSupplier ? (
             <div className="bg-white rounded-[12px] border border-slate-200 p-8 text-center">
               <p className="text-sm text-slate-600">
-                Chọn hoặc thêm một nhà cung cấp bên trái để dán bảng giá sỉ Màn hình hoặc Pin từ Zalo.
+                Chọn hoặc thêm một nhà cung cấp bên trái để dán bảng giá sỉ Màn hình từ Zalo.
               </p>
             </div>
           ) : (
             <>
-              {/* Independent Screen vs Battery Sheet Switcher for Selected Supplier */}
+              {/* Screen Price Sheet Editor for Selected Supplier */}
               <div className="bg-white rounded-[12px] border border-slate-200 p-4 sm:p-6 space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
                   <div className="flex items-center gap-2 flex-wrap">
@@ -633,79 +583,23 @@ vv y20/y20s: 175k incell - 260k zin`;
                     )}
                   </div>
 
-                  {/* 2 Independent Tabs: Bảng giá Màn hình | Bảng giá Pin */}
-                  <div
-                    role="tablist"
-                    aria-label="Chọn bảng giá linh kiện của nhà cung cấp"
-                    className="inline-flex items-center p-1 rounded-xl bg-[#F4F6F8] border border-slate-200 self-start sm:self-auto"
-                  >
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={!isBatteryTab}
-                      onClick={() => setActivePartTab('screen')}
-                      className={`inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-lg text-xs font-bold transition-colors whitespace-nowrap ${
-                        !isBatteryTab
-                          ? 'bg-blue-600 text-white shadow-2xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      <Smartphone className="w-3.5 h-3.5 shrink-0" />
-                      <span>Bảng giá Màn hình</span>
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-50 border border-blue-200/80 text-blue-700 text-xs font-bold self-start sm:self-auto whitespace-nowrap">
+                    <Smartphone className="w-3.5 h-3.5 shrink-0" />
+                    <span>Bảng giá Màn hình · {selectedSupplier.itemCount} mã</span>
+                    {hasUnsavedScreen && (
                       <span
-                        className={`text-[11px] tabular-nums ${
-                          !isBatteryTab ? 'text-blue-100' : 'text-slate-400'
-                        }`}
-                      >
-                        {selectedSupplier.itemCount}
-                      </span>
-                      {hasUnsavedScreen && (
-                        <span
-                          className="w-1.5 h-1.5 rounded-full bg-amber-400"
-                          title="Có thay đổi chưa lưu"
-                        />
-                      )}
-                    </button>
-
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={isBatteryTab}
-                      onClick={() => setActivePartTab('battery')}
-                      className={`inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-lg text-xs font-bold transition-colors whitespace-nowrap ${
-                        isBatteryTab
-                          ? 'bg-emerald-600 text-white shadow-2xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      <BatteryCharging className="w-3.5 h-3.5 shrink-0" />
-                      <span>Bảng giá Pin</span>
-                      <span
-                        className={`text-[11px] tabular-nums ${
-                          isBatteryTab ? 'text-emerald-100' : 'text-slate-400'
-                        }`}
-                      >
-                        {selectedSupplier.batteryItemCount}
-                      </span>
-                      {hasUnsavedBattery && (
-                        <span
-                          className="w-1.5 h-1.5 rounded-full bg-amber-400"
-                          title="Có thay đổi chưa lưu"
-                        />
-                      )}
-                    </button>
-                  </div>
+                        className="w-1.5 h-1.5 rounded-full bg-amber-500"
+                        title="Có thay đổi chưa lưu"
+                      />
+                    )}
+                  </span>
                 </div>
 
                 {/* Editor Heading & Action Buttons */}
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div>
                     <h2 className="text-base sm:text-lg font-bold text-slate-900 flex items-center gap-2 flex-wrap">
-                      <span>
-                        {isBatteryTab
-                          ? 'Dán bảng giá sỉ Pin từ Zalo'
-                          : 'Dán bảng giá sỉ Màn hình từ Zalo'}
-                      </span>
+                      <span>Dán bảng giá sỉ Màn hình từ Zalo</span>
                       {hasUnsavedChanges && (
                         <span className="text-xs font-semibold text-amber-700">
                           · Chưa lưu
@@ -713,9 +607,7 @@ vv y20/y20s: 175k incell - 260k zin`;
                       )}
                     </h2>
                     <p className="text-xs text-slate-500 mt-0.5">
-                      {isBatteryTab
-                        ? 'Tự tách Loại 1 (Pin Chuẩn / Thường) & Loại 2 (Pin DLC / Pisen / Deji / Zin). Nhập 2 giá dạng 165k - 210k sẽ tự phân 2 cột.'
-                        : 'Tự động tách hãng, mã dùng chung qua dấu "/" và phân loại phôi LCD, OLED/IC, Màn Zin.'}
+                      Tự động tách hãng, mã dùng chung qua dấu "/" và phân loại phôi LCD, OLED/IC, Màn Zin.
                     </p>
                   </div>
 
@@ -753,18 +645,10 @@ vv y20/y20s: 175k incell - 260k zin`;
                       type="button"
                       disabled={savingSheet}
                       onClick={handleSaveSheet}
-                      className={`inline-flex items-center justify-center gap-2 min-h-[42px] px-5 rounded-xl disabled:opacity-60 text-white text-sm font-semibold transition-colors whitespace-nowrap active:scale-[0.98] ${
-                        isBatteryTab
-                          ? 'bg-emerald-600 hover:bg-emerald-700'
-                          : 'bg-blue-600 hover:bg-blue-700'
-                      }`}
+                      className="inline-flex items-center justify-center gap-2 min-h-[42px] px-5 rounded-xl disabled:opacity-60 text-white text-sm font-semibold transition-colors whitespace-nowrap active:scale-[0.98] bg-blue-600 hover:bg-blue-700"
                     >
                       <Save className="w-4 h-4" />
-                      {savingSheet
-                        ? 'Đang lưu...'
-                        : isBatteryTab
-                          ? 'Lưu bảng giá Pin'
-                          : 'Lưu bảng giá Màn hình'}
+                      {savingSheet ? 'Đang lưu...' : 'Lưu bảng giá Màn hình'}
                     </button>
                   </div>
                 </div>
@@ -789,13 +673,9 @@ vv y20/y20s: 175k incell - 260k zin`;
                   <button
                     type="button"
                     onClick={pasteSampleSnippet}
-                    className={`font-semibold underline underline-offset-2 whitespace-nowrap self-start sm:self-auto ${
-                      isBatteryTab
-                        ? 'text-emerald-700 hover:text-emerald-800'
-                        : 'text-blue-700 hover:text-blue-800'
-                    }`}
+                    className="font-semibold underline underline-offset-2 whitespace-nowrap self-start sm:self-auto text-blue-700 hover:text-blue-800"
                   >
-                    {isBatteryTab ? 'Chèn đoạn mẫu Pin' : 'Chèn đoạn mẫu Màn hình'}
+                    Chèn đoạn mẫu Màn hình
                   </button>
                 </div>
 
@@ -809,22 +689,14 @@ vv y20/y20s: 175k incell - 260k zin`;
                     maxLength={WHOLESALE_LIMITS.RAW_TEXT_MAX}
                     rows={12}
                     spellCheck={false}
-                    placeholder={
-                      isBatteryTab
-                        ? `ip 11: 135k (EU) - 185k (DLC)\nip 12pm: 165k - 210k\nss a50/a50s/a30s: 95k\nop a15 / rm c11 2021: 85k (chuẩn) - 120k (zin)\nrmn11: 110k (thường) - 150k (Deji)`
-                        : `ip 12pm: 350k JK - 850k GX - 1400k Zin\nss a50/a50s/a30s: 220 (qx) - 550 (ic) - 980 zin\nop a15 / rm c11 2021: 165k LK - 240k zin\nrmn11: 260 qx, 590 ic, 1050 zin`
-                    }
-                    className={`w-full rounded-xl border border-slate-300 bg-white p-4 text-sm leading-relaxed tabular-nums text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 ${
-                      isBatteryTab
-                        ? 'focus:ring-emerald-500 focus:border-emerald-500'
-                        : 'focus:ring-blue-500 focus:border-blue-500'
-                    }`}
+                    placeholder={`ip 12pm: 350k JK - 850k GX - 1400k Zin\nss a50/a50s/a30s: 220 (qx) - 550 (ic) - 980 zin\nop a15 / rm c11 2021: 165k LK - 240k zin\nrmn11: 260 qx, 590 ic, 1050 zin`}
+                    className="w-full rounded-xl border border-slate-300 bg-white p-4 text-sm leading-relaxed tabular-nums text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
                   />
                   <div className="mt-1.5 flex items-center justify-between text-xs text-slate-500 tabular-nums">
                     <span>
                       Nhận diện:{' '}
                       <strong className="text-slate-900">{parseResult.items.length}</strong>{' '}
-                      {isBatteryTab ? 'mã Pin' : 'mã Màn hình'}
+                      mã Màn hình
                     </span>
                     <span>
                       {activeDraft.length.toLocaleString('vi-VN')} /{' '}
@@ -835,41 +707,17 @@ vv y20/y20s: 175k incell - 260k zin`;
               </div>
 
               {/* Live Preview Card */}
-              <div
-                className={`bg-white rounded-[12px] border border-slate-200 border-l-4 overflow-hidden ${
-                  isBatteryTab ? 'border-l-emerald-600' : 'border-l-blue-600'
-                }`}
-              >
-                <div
-                  className={`px-4 py-3 border-b flex flex-wrap items-center justify-between gap-2 ${
-                    isBatteryTab
-                      ? 'bg-emerald-50/75 border-emerald-200/80'
-                      : 'bg-blue-50/75 border-blue-200/80'
-                  }`}
-                >
+              <div className="bg-white rounded-[12px] border border-slate-200 border-l-4 border-l-blue-600 overflow-hidden">
+                <div className="px-4 py-3 border-b flex flex-wrap items-center justify-between gap-2 bg-blue-50/75 border-blue-200/80">
                   <div className="flex items-center gap-2">
-                    <span
-                      className={`w-7 h-7 rounded-lg text-white flex items-center justify-center shrink-0 ${
-                        isBatteryTab ? 'bg-emerald-600' : 'bg-blue-600'
-                      }`}
-                    >
+                    <span className="w-7 h-7 rounded-lg text-white flex items-center justify-center shrink-0 bg-blue-600">
                       <Eye className="w-4 h-4" />
                     </span>
-                    <h3
-                      className={`text-sm sm:text-base font-extrabold ${
-                        isBatteryTab ? 'text-emerald-950' : 'text-blue-950'
-                      }`}
-                    >
-                      {isBatteryTab
-                        ? 'Xem trước bảng giá Pin (2 cột Loại 1 & Loại 2)'
-                        : 'Xem trước tách hãng & phân loại Màn hình'}
+                    <h3 className="text-sm sm:text-base font-extrabold text-blue-950">
+                      Xem trước tách hãng & phân loại Màn hình
                     </h3>
                   </div>
-                  <span
-                    className={`text-xs sm:text-sm font-bold tabular-nums ${
-                      isBatteryTab ? 'text-emerald-800' : 'text-blue-800'
-                    }`}
-                  >
+                  <span className="text-xs sm:text-sm font-bold tabular-nums text-blue-800">
                     {parseResult.items.length} mã hợp lệ
                   </span>
                 </div>
@@ -937,120 +785,11 @@ vv y20/y20s: 175k incell - 260k zin`;
                   {/* Parsed Rows Preview */}
                   {parseResult.items.length === 0 ? (
                     <div className="py-8 text-center text-sm text-slate-500">
-                      {isBatteryTab ? (
-                        <>
-                          Chưa nhận diện được dòng giá Pin nào. Hãy dán theo dạng{' '}
-                          <strong className="text-slate-700">
-                            iPhone 12 Pro Max: 165k - 210k
-                          </strong>{' '}
-                          hoặc{' '}
-                          <strong className="text-slate-700">
-                            ip 11: 135k (EU) - 185k (DLC)
-                          </strong>
-                          .
-                        </>
-                      ) : (
-                        <>
-                          Chưa nhận diện được dòng giá Màn hình nào. Hãy dán theo dạng{' '}
-                          <strong className="text-slate-700">
-                            Tên máy: Giá 1 (Loại 1) - Giá 2 (Loại 2)
-                          </strong>
-                          .
-                        </>
-                      )}
-                    </div>
-                  ) : isBatteryTab ? (
-                    /* Dedicated 2-Column Battery Preview Table */
-                    <div className="max-h-[420px] overflow-y-auto border border-slate-200/80 rounded-xl">
-                      <table className="w-full text-left border-collapse">
-                        <thead className="sticky top-0 bg-slate-50 border-b border-slate-200 text-[11px] font-bold text-slate-600">
-                          <tr>
-                            <th className="py-2.5 px-3">Hãng & Model máy</th>
-                            <th className="py-2.5 px-3 whitespace-nowrap text-teal-800">
-                              Loại 1 (Chuẩn / Thường)
-                            </th>
-                            <th className="py-2.5 px-3 whitespace-nowrap text-emerald-800">
-                              Loại 2 (DLC / Loại Tốt)
-                            </th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-100 text-sm">
-                          {parseResult.items.map((row, idx) => {
-                            const stdEntries = row.entries.filter(
-                              (e) => e.grade === 'bat_std'
-                            );
-                            const dlcEntries = row.entries.filter(
-                              (e) => e.grade === 'bat_dlc'
-                            );
-                            return (
-                              <tr
-                                key={`${row.lineNumber}-${idx}`}
-                                className="hover:bg-slate-50/70"
-                              >
-                                <td className="py-2.5 px-3 align-top">
-                                  <div className="flex items-center flex-wrap gap-1.5">
-                                    {row.brands.map((b) => (
-                                      <span
-                                        key={b}
-                                        className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[11px] font-bold"
-                                      >
-                                        {b}
-                                      </span>
-                                    ))}
-                                    <span className="font-bold text-slate-900">
-                                      {row.displayModel}
-                                    </span>
-                                  </div>
-                                  {row.sharedModels.length > 1 && (
-                                    <div className="mt-0.5 inline-flex items-center gap-1 text-[11px] text-slate-500">
-                                      <Layers className="w-3 h-3 shrink-0" />
-                                      <span>Dùng chung: {row.sharedModels.join(' · ')}</span>
-                                    </div>
-                                  )}
-                                </td>
-                                <td className="py-2.5 px-3 align-top">
-                                  {stdEntries.length > 0 ? (
-                                    <div className="flex flex-wrap gap-1">
-                                      {stdEntries.map((e, eIdx) => (
-                                        <span
-                                          key={eIdx}
-                                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border bg-teal-50 text-teal-800 border-teal-200 text-xs font-bold tabular-nums"
-                                        >
-                                          <span>{e.displayPrice}</span>
-                                          <span className="opacity-75 font-semibold text-[11px]">
-                                            {e.label}
-                                          </span>
-                                        </span>
-                                      ))}
-                                    </div>
-                                  ) : (
-                                    <span className="text-xs text-slate-300">—</span>
-                                  )}
-                                </td>
-                                <td className="py-2.5 px-3 align-top">
-                                  {dlcEntries.length > 0 ? (
-                                    <div className="flex flex-wrap gap-1">
-                                      {dlcEntries.map((e, eIdx) => (
-                                        <span
-                                          key={eIdx}
-                                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border bg-emerald-50 text-emerald-800 border-emerald-200 text-xs font-bold tabular-nums"
-                                        >
-                                          <span>{e.displayPrice}</span>
-                                          <span className="opacity-75 font-semibold text-[11px]">
-                                            {e.label}
-                                          </span>
-                                        </span>
-                                      ))}
-                                    </div>
-                                  ) : (
-                                    <span className="text-xs text-slate-300">—</span>
-                                  )}
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
+                      Chưa nhận diện được dòng giá Màn hình nào. Hãy dán theo dạng{' '}
+                      <strong className="text-slate-700">
+                        Tên máy: Giá 1 (Loại 1) - Giá 2 (Loại 2)
+                      </strong>
+                      .
                     </div>
                   ) : (
                     /* Screen Preview List */
