@@ -9,13 +9,26 @@ import {
   KeyRound,
   Plus,
   ShieldCheck,
+  SlidersHorizontal,
   Trash2,
   UserPlus,
   Users,
   X,
 } from 'lucide-react';
-import { ACCESS_LIMITS, AccessSettingsConfig, SubAdminAccount } from '../types';
-import { createSubAdminId, saveAccessSettings } from '../lib/accessService';
+import {
+  ACCESS_LIMITS,
+  AccessSettingsConfig,
+  StaffAccount,
+  StaffPermissions,
+  SubAdminAccount,
+} from '../types';
+import {
+  createStaffAccountId,
+  createSubAdminId,
+  DEFAULT_SHARED_STAFF_PERMISSIONS,
+  normalizeStaffPermissions,
+  saveAccessSettings,
+} from '../lib/accessService';
 import { formatFirestoreErrorMessage } from '../lib/firebase';
 
 interface AccessManagementPanelProps {
@@ -23,18 +36,65 @@ interface AccessManagementPanelProps {
   onNotify: (msg: string) => void;
 }
 
+const PERMISSION_PILLS: Array<{
+  key: keyof StaffPermissions;
+  label: string;
+  shortLabel: string;
+  activeClass: string;
+  requiresAndroid?: boolean;
+}> = [
+  {
+    key: 'canViewIphone',
+    label: 'Xem Giá iPhone',
+    shortLabel: 'Giá iPhone',
+    activeClass: 'bg-[#EFF6FF] border-[#93C5FD] text-[#1D4ED8]',
+  },
+  {
+    key: 'canViewAndroid',
+    label: 'Xem Giá Android',
+    shortLabel: 'Giá Android',
+    activeClass: 'bg-[#ECFDF5] border-[#6EE7B7] text-[#047857]',
+  },
+  {
+    key: 'canViewWholesaleCost',
+    label: 'Xem giá gốc (vốn)',
+    shortLabel: 'Giá gốc',
+    activeClass: 'bg-amber-50 border-amber-300 text-amber-800',
+    requiresAndroid: true,
+  },
+  {
+    key: 'canViewSupplierName',
+    label: 'Xem tên NCC',
+    shortLabel: 'Tên NCC',
+    activeClass: 'bg-violet-50 border-violet-300 text-violet-800',
+    requiresAndroid: true,
+  },
+];
+
 export const AccessManagementPanel: React.FC<AccessManagementPanelProps> = ({
   accessSettings,
   onNotify,
 }) => {
   const [expanded, setExpanded] = useState(true);
 
-  // Section 1: Staff password
+  // Section 1: Shared Staff password (basic default view)
   const [showCurrentStaffPw, setShowCurrentStaffPw] = useState(true);
   const [newStaffPassword, setNewStaffPassword] = useState('');
   const [savingStaffPw, setSavingStaffPw] = useState(false);
 
-  // Section 2: Add Sub-Admin
+  // Section 2: Named Staff Accounts with Granular Permissions
+  const [staffName, setStaffName] = useState('');
+  const [staffPassword, setStaffPassword] = useState('');
+  const [showNewStaffAccountPw, setShowNewStaffAccountPw] = useState(false);
+  const [newStaffPerms, setNewStaffPerms] = useState<StaffPermissions>(() => ({
+    ...DEFAULT_SHARED_STAFF_PERMISSIONS,
+  }));
+  const [savingStaffAccount, setSavingStaffAccount] = useState(false);
+  const [editingStaffId, setEditingStaffId] = useState<string | null>(null);
+  const [editingStaffPw, setEditingStaffPw] = useState('');
+  const [confirmDeleteStaffId, setConfirmDeleteStaffId] = useState<string | null>(null);
+
+  // Section 3: Add Sub-Admin
   const [subName, setSubName] = useState('');
   const [subPassword, setSubPassword] = useState('');
   const [showNewSubPw, setShowNewSubPw] = useState(false);
@@ -49,6 +109,8 @@ export const AccessManagementPanel: React.FC<AccessManagementPanelProps> = ({
 
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const staffAccounts = accessSettings.staff_accounts ?? [];
+
   const toggleRevealRow = (id: string) => {
     setRevealedIds((prev) => {
       const next = new Set(prev);
@@ -58,6 +120,42 @@ export const AccessManagementPanel: React.FC<AccessManagementPanelProps> = ({
     });
   };
 
+  const applyPermissionToggle = (
+    current: StaffPermissions,
+    key: keyof StaffPermissions
+  ): StaffPermissions => {
+    const nextValue = !current[key];
+    const next: StaffPermissions = { ...current, [key]: nextValue };
+    if (key === 'canViewAndroid' && !nextValue) {
+      next.canViewWholesaleCost = false;
+      next.canViewSupplierName = false;
+    }
+    return normalizeStaffPermissions(next);
+  };
+
+  const findPasswordCollision = (
+    candidatePw: string,
+    ignore?: { kind: 'shared' | 'staff' | 'sub'; id?: string }
+  ): string | null => {
+    if (ignore?.kind !== 'shared' && candidatePw === accessSettings.staff_password) {
+      return 'Mật khẩu này đang trùng với mật khẩu Nhân viên chung.';
+    }
+    const collidedStaff = staffAccounts.find(
+      (stf) => !(ignore?.kind === 'staff' && stf.id === ignore.id) && stf.password === candidatePw
+    );
+    if (collidedStaff) {
+      return `Mật khẩu này đang trùng với nhân viên "${collidedStaff.name}".`;
+    }
+    const collidedSub = accessSettings.sub_admins.find(
+      (sub) => !(ignore?.kind === 'sub' && sub.id === ignore.id) && sub.password === candidatePw
+    );
+    if (collidedSub) {
+      return `Mật khẩu này đang trùng với Admin phụ "${collidedSub.name}".`;
+    }
+    return null;
+  };
+
+  // --- SECTION 1 HANDLER: SHARED STAFF PASSWORD ---
   const handleUpdateStaffPassword = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
@@ -73,11 +171,9 @@ export const AccessManagementPanel: React.FC<AccessManagementPanelProps> = ({
       return;
     }
 
-    const collidedSub = accessSettings.sub_admins.find((s) => s.password === trimmed);
-    if (collidedSub) {
-      setErrorMsg(
-        `Mật khẩu này đang trùng với Admin phụ "${collidedSub.name}". Vui lòng chọn mật khẩu khác.`
-      );
+    const collision = findPasswordCollision(trimmed, { kind: 'shared' });
+    if (collision) {
+      setErrorMsg(`${collision} Vui lòng chọn mật khẩu khác.`);
       return;
     }
 
@@ -86,9 +182,10 @@ export const AccessManagementPanel: React.FC<AccessManagementPanelProps> = ({
       await saveAccessSettings({
         staff_password: trimmed,
         sub_admins: accessSettings.sub_admins,
+        staff_accounts: staffAccounts,
       });
       setNewStaffPassword('');
-      onNotify('Đã cập nhật mật khẩu Nhân viên mới');
+      onNotify('Đã cập nhật mật khẩu Nhân viên chung');
     } catch (err) {
       setErrorMsg(
         formatFirestoreErrorMessage(err, 'Không thể cập nhật mật khẩu Nhân viên.')
@@ -98,6 +195,175 @@ export const AccessManagementPanel: React.FC<AccessManagementPanelProps> = ({
     }
   };
 
+  // --- SECTION 2 HANDLERS: MULTI-STAFF ACCOUNTS WITH PERMISSIONS ---
+  const handleAddStaffAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+
+    const cleanName = staffName.trim().slice(0, ACCESS_LIMITS.STAFF_NAME_MAX);
+    const cleanPw = staffPassword.trim();
+
+    if (!cleanName) {
+      setErrorMsg('Vui lòng nhập tên nhân viên.');
+      return;
+    }
+    if (
+      cleanPw.length < ACCESS_LIMITS.PASSWORD_MIN ||
+      cleanPw.length > ACCESS_LIMITS.PASSWORD_MAX
+    ) {
+      setErrorMsg(
+        `Mật khẩu nhân viên phải từ ${ACCESS_LIMITS.PASSWORD_MIN} đến ${ACCESS_LIMITS.PASSWORD_MAX} ký tự.`
+      );
+      return;
+    }
+    if (staffAccounts.length >= ACCESS_LIMITS.STAFF_ACCOUNTS_MAX) {
+      setErrorMsg(`Đã đạt giới hạn tối đa ${ACCESS_LIMITS.STAFF_ACCOUNTS_MAX} tài khoản Nhân viên.`);
+      return;
+    }
+
+    const collision = findPasswordCollision(cleanPw);
+    if (collision) {
+      setErrorMsg(collision);
+      return;
+    }
+
+    const normalizedPerms = normalizeStaffPermissions(newStaffPerms);
+    if (!normalizedPerms.canViewIphone && !normalizedPerms.canViewAndroid) {
+      setErrorMsg('Vui lòng bật ít nhất 1 quyền xem bảng giá (iPhone hoặc Android).');
+      return;
+    }
+
+    const nextStaffList: StaffAccount[] = [
+      ...staffAccounts,
+      {
+        id: createStaffAccountId(),
+        name: cleanName,
+        password: cleanPw,
+        permissions: normalizedPerms,
+      },
+    ];
+
+    setSavingStaffAccount(true);
+    try {
+      await saveAccessSettings({
+        staff_password: accessSettings.staff_password,
+        sub_admins: accessSettings.sub_admins,
+        staff_accounts: nextStaffList,
+      });
+      setStaffName('');
+      setStaffPassword('');
+      setNewStaffPerms({ ...DEFAULT_SHARED_STAFF_PERMISSIONS });
+      onNotify(`Đã tạo tài khoản nhân viên "${cleanName}"`);
+    } catch (err) {
+      setErrorMsg(
+        formatFirestoreErrorMessage(err, 'Không thể tạo tài khoản nhân viên.')
+      );
+    } finally {
+      setSavingStaffAccount(false);
+    }
+  };
+
+  const handleToggleStaffPermission = async (
+    account: StaffAccount,
+    permKey: keyof StaffPermissions
+  ) => {
+    setErrorMsg(null);
+    const nextPerms = applyPermissionToggle(account.permissions, permKey);
+    const nextStaffList = staffAccounts.map((item) =>
+      item.id === account.id ? { ...item, permissions: nextPerms } : item
+    );
+
+    setRowBusyId(account.id);
+    try {
+      await saveAccessSettings({
+        staff_password: accessSettings.staff_password,
+        sub_admins: accessSettings.sub_admins,
+        staff_accounts: nextStaffList,
+      });
+      onNotify(`Đã cập nhật quyền cho "${account.name}"`);
+    } catch (err) {
+      setErrorMsg(
+        formatFirestoreErrorMessage(err, 'Không thể cập nhật phân quyền nhân viên.')
+      );
+    } finally {
+      setRowBusyId(null);
+    }
+  };
+
+  const startEditStaffPassword = (account: StaffAccount) => {
+    setErrorMsg(null);
+    setConfirmDeleteStaffId(null);
+    setEditingStaffId(account.id);
+    setEditingStaffPw(account.password);
+  };
+
+  const handleSaveStaffPassword = async (account: StaffAccount) => {
+    setErrorMsg(null);
+    const cleanPw = editingStaffPw.trim();
+    if (
+      cleanPw.length < ACCESS_LIMITS.PASSWORD_MIN ||
+      cleanPw.length > ACCESS_LIMITS.PASSWORD_MAX
+    ) {
+      setErrorMsg(
+        `Mật khẩu mới phải từ ${ACCESS_LIMITS.PASSWORD_MIN} đến ${ACCESS_LIMITS.PASSWORD_MAX} ký tự.`
+      );
+      return;
+    }
+    const collision = findPasswordCollision(cleanPw, { kind: 'staff', id: account.id });
+    if (collision) {
+      setErrorMsg(collision);
+      return;
+    }
+
+    const nextStaffList = staffAccounts.map((item) =>
+      item.id === account.id ? { ...item, password: cleanPw } : item
+    );
+
+    setRowBusyId(account.id);
+    try {
+      await saveAccessSettings({
+        staff_password: accessSettings.staff_password,
+        sub_admins: accessSettings.sub_admins,
+        staff_accounts: nextStaffList,
+      });
+      setEditingStaffId(null);
+      setEditingStaffPw('');
+      onNotify(`Đã đổi mật khẩu cho nhân viên "${account.name}"`);
+    } catch (err) {
+      setErrorMsg(
+        formatFirestoreErrorMessage(err, 'Không thể đổi mật khẩu nhân viên.')
+      );
+    } finally {
+      setRowBusyId(null);
+    }
+  };
+
+  const handleDeleteStaffAccount = async (account: StaffAccount) => {
+    setErrorMsg(null);
+    const nextStaffList = staffAccounts.filter((item) => item.id !== account.id);
+
+    setRowBusyId(account.id);
+    try {
+      await saveAccessSettings({
+        staff_password: accessSettings.staff_password,
+        sub_admins: accessSettings.sub_admins,
+        staff_accounts: nextStaffList,
+      });
+      setConfirmDeleteStaffId(null);
+      if (editingStaffId === account.id) {
+        setEditingStaffId(null);
+      }
+      onNotify(`Đã xóa tài khoản nhân viên "${account.name}"`);
+    } catch (err) {
+      setErrorMsg(
+        formatFirestoreErrorMessage(err, 'Không thể xóa tài khoản nhân viên.')
+      );
+    } finally {
+      setRowBusyId(null);
+    }
+  };
+
+  // --- SECTION 3 HANDLERS: SUB-ADMINS ---
   const handleAddSubAdmin = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
@@ -122,13 +388,9 @@ export const AccessManagementPanel: React.FC<AccessManagementPanelProps> = ({
       setErrorMsg(`Đã đạt giới hạn tối đa ${ACCESS_LIMITS.SUB_ADMINS_MAX} tài khoản Admin phụ.`);
       return;
     }
-    if (cleanPw === accessSettings.staff_password) {
-      setErrorMsg('Mật khẩu Admin phụ không được trùng với mật khẩu Nhân viên.');
-      return;
-    }
-    const duplicateSub = accessSettings.sub_admins.find((s) => s.password === cleanPw);
-    if (duplicateSub) {
-      setErrorMsg(`Mật khẩu này đã được dùng cho Admin phụ "${duplicateSub.name}".`);
+    const collision = findPasswordCollision(cleanPw);
+    if (collision) {
+      setErrorMsg(collision);
       return;
     }
 
@@ -146,6 +408,7 @@ export const AccessManagementPanel: React.FC<AccessManagementPanelProps> = ({
       await saveAccessSettings({
         staff_password: accessSettings.staff_password,
         sub_admins: nextList,
+        staff_accounts: staffAccounts,
       });
       setSubName('');
       setSubPassword('');
@@ -179,15 +442,9 @@ export const AccessManagementPanel: React.FC<AccessManagementPanelProps> = ({
       );
       return;
     }
-    if (cleanPw === accessSettings.staff_password) {
-      setErrorMsg('Mật khẩu Admin phụ không được trùng với mật khẩu Nhân viên.');
-      return;
-    }
-    const dupOther = accessSettings.sub_admins.find(
-      (s) => s.id !== sub.id && s.password === cleanPw
-    );
-    if (dupOther) {
-      setErrorMsg(`Mật khẩu này đã được dùng cho Admin phụ "${dupOther.name}".`);
+    const collision = findPasswordCollision(cleanPw, { kind: 'sub', id: sub.id });
+    if (collision) {
+      setErrorMsg(collision);
       return;
     }
 
@@ -200,6 +457,7 @@ export const AccessManagementPanel: React.FC<AccessManagementPanelProps> = ({
       await saveAccessSettings({
         staff_password: accessSettings.staff_password,
         sub_admins: nextList,
+        staff_accounts: staffAccounts,
       });
       setEditingSubId(null);
       setEditingSubPw('');
@@ -222,6 +480,7 @@ export const AccessManagementPanel: React.FC<AccessManagementPanelProps> = ({
       await saveAccessSettings({
         staff_password: accessSettings.staff_password,
         sub_admins: nextList,
+        staff_accounts: staffAccounts,
       });
       setConfirmDeleteSubId(null);
       if (editingSubId === sub.id) {
@@ -239,7 +498,7 @@ export const AccessManagementPanel: React.FC<AccessManagementPanelProps> = ({
 
   return (
     <section
-      aria-label="Quản lý Mật khẩu và Admin phụ"
+      aria-label="Quản lý Mật khẩu, Nhân viên và Admin phụ"
       className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-xs"
     >
       {/* Solid High-Contrast Header Bar */}
@@ -255,17 +514,17 @@ export const AccessManagementPanel: React.FC<AccessManagementPanelProps> = ({
           </span>
           <div className="min-w-0">
             <h2 className="text-sm sm:text-[15px] font-bold tracking-wide text-white truncate">
-              Quản lý Mật khẩu & Admin phụ
+              Phân quyền Nhân viên &amp; Admin phụ
             </h2>
             <p className="text-[11px] text-slate-300 truncate">
-              Chỉ hiển thị với Admin chính (Gmail) · Đổi mật khẩu sẽ tự đăng xuất thiết bị cũ
+              Chỉ hiển thị với Admin chính (Gmail) · Đổi quyền hoặc mật khẩu có hiệu lực ngay
             </p>
           </div>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
           <span className="hidden sm:inline-flex items-center px-2.5 py-0.5 rounded-full bg-white/15 text-xs font-medium text-white tabular-nums">
-            {accessSettings.sub_admins.length} Admin phụ
+            {staffAccounts.length} NV · {accessSettings.sub_admins.length} Admin phụ
           </span>
           {expanded ? (
             <ChevronUp className="w-4 h-4 text-slate-300" />
@@ -297,14 +556,19 @@ export const AccessManagementPanel: React.FC<AccessManagementPanelProps> = ({
             </div>
           )}
 
-          {/* Mục 1 — Mật khẩu Nhân viên */}
+          {/* Mục 1 — Mật khẩu Nhân viên chung (mặc định cơ bản) */}
           <div className="rounded-xl border border-slate-200/90 bg-[#F8FAFC] p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Users className="w-4 h-4 text-[#1D4ED8] shrink-0" aria-hidden="true" />
-                <h3 className="text-sm font-bold text-slate-900">
-                  Mục 1 · Mật khẩu Nhân viên
-                </h3>
+              <div>
+                <div className="flex items-center gap-2">
+                  <Users className="w-4 h-4 text-[#1D4ED8] shrink-0" aria-hidden="true" />
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Mục 1 · Mật khẩu Nhân viên chung (cơ bản)
+                  </h3>
+                </div>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Mặc định xem Giá iPhone &amp; Giá Android · Ẩn giá gốc và hiển thị NCC 1 / NCC 2...
+                </p>
               </div>
 
               <div className="flex items-center gap-1.5 flex-wrap">
@@ -318,8 +582,8 @@ export const AccessManagementPanel: React.FC<AccessManagementPanelProps> = ({
                     onClick={() => setShowCurrentStaffPw((v) => !v)}
                     aria-label={
                       showCurrentStaffPw
-                        ? 'Ẩn mật khẩu nhân viên'
-                        : 'Hiện mật khẩu nhân viên'
+                        ? 'Ẩn mật khẩu nhân viên chung'
+                        : 'Hiện mật khẩu nhân viên chung'
                     }
                     className="text-blue-500 hover:text-blue-700"
                   >
@@ -347,8 +611,8 @@ export const AccessManagementPanel: React.FC<AccessManagementPanelProps> = ({
                 maxLength={ACCESS_LIMITS.PASSWORD_MAX}
                 value={newStaffPassword}
                 onChange={(e) => setNewStaffPassword(e.target.value)}
-                placeholder="Nhập mật khẩu nhân viên mới (tối thiểu 3 ký tự)..."
-                aria-label="Mật khẩu nhân viên mới"
+                placeholder="Nhập mật khẩu nhân viên chung mới (tối thiểu 3 ký tự)..."
+                aria-label="Mật khẩu nhân viên chung mới"
                 className="flex-1 min-h-[42px] px-3.5 rounded-xl border border-slate-300 bg-white text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
               />
               <button
@@ -357,12 +621,307 @@ export const AccessManagementPanel: React.FC<AccessManagementPanelProps> = ({
                 className="inline-flex items-center justify-center gap-1.5 min-h-[42px] px-4 rounded-xl bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 text-white text-sm font-bold transition-colors whitespace-nowrap shrink-0"
               >
                 <Check className="w-4 h-4" />
-                {savingStaffPw ? 'Đang lưu...' : 'Cập nhật mật khẩu NV'}
+                {savingStaffPw ? 'Đang lưu...' : 'Cập nhật MK chung'}
               </button>
             </form>
           </div>
 
-          {/* Mục 2 — Danh sách Admin phụ */}
+          {/* Mục 2 — Tài khoản Nhân viên phân quyền riêng */}
+          <div className="rounded-xl border border-slate-200/90 bg-white p-4 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <div className="flex items-center gap-2">
+                  <SlidersHorizontal
+                    className="w-4 h-4 text-[#1D4ED8] shrink-0"
+                    aria-hidden="true"
+                  />
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Mục 2 · Tài khoản Nhân viên phân quyền riêng
+                  </h3>
+                </div>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Tạo mật khẩu riêng cho từng nhân viên và bật/tắt quyền xem Giá iPhone, Giá Android, Giá gốc, Tên NCC.
+                </p>
+              </div>
+              <span className="text-xs font-semibold text-slate-500 tabular-nums shrink-0">
+                {staffAccounts.length}/{ACCESS_LIMITS.STAFF_ACCOUNTS_MAX} NV
+              </span>
+            </div>
+
+            {/* Add Named Staff Form */}
+            <form
+              onSubmit={handleAddStaffAccount}
+              className="bg-[#F8FAFC] p-3.5 rounded-xl border border-slate-200/80 space-y-3"
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                <div className="sm:col-span-5">
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    Tên nhân viên
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={ACCESS_LIMITS.STAFF_NAME_MAX}
+                    value={staffName}
+                    onChange={(e) => setStaffName(e.target.value)}
+                    placeholder="VD: Nam kỹ thuật, Lan bán hàng"
+                    className="w-full min-h-[40px] px-3 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+
+                <div className="sm:col-span-4">
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    Mật khẩu riêng
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showNewStaffAccountPw ? 'text' : 'password'}
+                      maxLength={ACCESS_LIMITS.PASSWORD_MAX}
+                      value={staffPassword}
+                      onChange={(e) => setStaffPassword(e.target.value)}
+                      placeholder="Nhập mật khẩu riêng..."
+                      className="w-full min-h-[40px] pl-3 pr-9 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowNewStaffAccountPw((v) => !v)}
+                      aria-label={showNewStaffAccountPw ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                      className="absolute right-1.5 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-slate-700"
+                    >
+                      {showNewStaffAccountPw ? (
+                        <EyeOff className="w-3.5 h-3.5" />
+                      ) : (
+                        <Eye className="w-3.5 h-3.5" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="sm:col-span-3 flex items-end">
+                  <button
+                    type="submit"
+                    disabled={savingStaffAccount || !staffName.trim() || !staffPassword.trim()}
+                    className="w-full inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 text-white text-xs sm:text-sm font-bold transition-colors whitespace-nowrap"
+                  >
+                    <Plus className="w-4 h-4 shrink-0" />
+                    <span>{savingStaffAccount ? 'Đang thêm...' : 'Thêm nhân viên'}</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Permission Toggle Pills for New Staff */}
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <span className="text-[11px] font-semibold text-slate-500">Quyền xem:</span>
+                {PERMISSION_PILLS.map((pill) => {
+                  const enabled = newStaffPerms[pill.key];
+                  const disabled = Boolean(pill.requiresAndroid && !newStaffPerms.canViewAndroid);
+                  return (
+                    <button
+                      key={pill.key}
+                      type="button"
+                      disabled={disabled}
+                      onClick={() =>
+                        setNewStaffPerms((prev) => applyPermissionToggle(prev, pill.key))
+                      }
+                      aria-pressed={enabled}
+                      className={`inline-flex items-center gap-1.5 min-h-[32px] px-2.5 rounded-lg border text-xs font-semibold transition-all whitespace-nowrap ${
+                        disabled
+                          ? 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed opacity-60'
+                          : enabled
+                            ? pill.activeClass
+                            : 'bg-white border-slate-200 text-slate-500 hover:border-slate-300'
+                      }`}
+                    >
+                      <span
+                        className={`w-3.5 h-3.5 rounded-full flex items-center justify-center border ${
+                          enabled && !disabled
+                            ? 'bg-current border-current'
+                            : 'border-slate-300 bg-white'
+                        }`}
+                      >
+                        {enabled && !disabled && (
+                          <Check className="w-2.5 h-2.5 text-white stroke-[3]" />
+                        )}
+                      </span>
+                      <span>{pill.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </form>
+
+            {/* Staff Accounts List */}
+            {staffAccounts.length === 0 ? (
+              <div className="text-center py-5 px-3 rounded-xl border border-dashed border-slate-200 text-xs sm:text-sm text-slate-500 flex flex-col items-center gap-1.5">
+                <UserPlus className="w-5 h-5 text-slate-400" aria-hidden="true" />
+                <span>Chưa có tài khoản nhân viên riêng nào.</span>
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100 border border-slate-200/80 rounded-xl overflow-hidden">
+                {staffAccounts.map((stf) => {
+                  const isRevealed = revealedIds.has(stf.id);
+                  const isEditing = editingStaffId === stf.id;
+                  const isConfirmDelete = confirmDeleteStaffId === stf.id;
+                  const isBusy = rowBusyId === stf.id;
+
+                  return (
+                    <div
+                      key={stf.id}
+                      className="px-3.5 py-3 bg-white space-y-2.5"
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <div className="text-sm font-bold text-[#0F172A] truncate">
+                            {stf.name}
+                          </div>
+
+                          {isEditing ? (
+                            <div className="mt-1.5 flex items-center gap-1.5 max-w-xs">
+                              <input
+                                type="text"
+                                maxLength={ACCESS_LIMITS.PASSWORD_MAX}
+                                value={editingStaffPw}
+                                onChange={(e) => setEditingStaffPw(e.target.value)}
+                                placeholder="Mật khẩu mới..."
+                                aria-label={`Mật khẩu mới cho ${stf.name}`}
+                                className="flex-1 min-h-[34px] px-2.5 rounded-lg border border-blue-300 text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                              />
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleSaveStaffPassword(stf)}
+                                className="min-h-[34px] px-2.5 rounded-lg bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 text-white text-xs font-bold whitespace-nowrap"
+                              >
+                                Lưu
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => {
+                                  setEditingStaffId(null);
+                                  setEditingStaffPw('');
+                                }}
+                                className="min-h-[34px] px-2 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 text-xs font-semibold"
+                              >
+                                Hủy
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-600">
+                              <span>MK:</span>
+                              <span className="font-mono font-semibold text-slate-800 bg-slate-100 px-2 py-0.5 rounded">
+                                {isRevealed ? stf.password : '••••••'}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => toggleRevealRow(stf.id)}
+                                aria-label={
+                                  isRevealed
+                                    ? `Ẩn mật khẩu ${stf.name}`
+                                    : `Hiện mật khẩu ${stf.name}`
+                                }
+                                className="p-1 text-slate-400 hover:text-blue-600 transition-colors"
+                              >
+                                {isRevealed ? (
+                                  <EyeOff className="w-3.5 h-3.5" />
+                                ) : (
+                                  <Eye className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {isConfirmDelete ? (
+                            <div className="flex items-center gap-1.5 bg-rose-50 border border-rose-200 rounded-lg px-2 py-1">
+                              <span className="text-xs font-semibold text-rose-700 whitespace-nowrap">
+                                Xóa?
+                              </span>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleDeleteStaffAccount(stf)}
+                                className="px-2 py-1 rounded bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-bold"
+                              >
+                                {isBusy ? '...' : 'Xác nhận'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => setConfirmDeleteStaffId(null)}
+                                className="px-2 py-1 rounded bg-white border border-slate-200 text-slate-600 text-xs font-semibold"
+                              >
+                                Hủy
+                              </button>
+                            </div>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => startEditStaffPassword(stf)}
+                                className="min-h-[34px] px-2.5 rounded-lg border border-slate-200 bg-white hover:border-blue-300 hover:text-blue-700 text-slate-700 text-xs font-semibold transition-colors whitespace-nowrap"
+                              >
+                                Đổi MK
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => {
+                                  setEditingStaffId(null);
+                                  setConfirmDeleteStaffId(stf.id);
+                                }}
+                                className="inline-flex items-center gap-1 min-h-[34px] px-2.5 rounded-lg border border-rose-200 bg-rose-50/60 hover:bg-rose-100 text-rose-700 text-xs font-semibold transition-colors whitespace-nowrap"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>Xóa</span>
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Live One-Tap Granular Permission Pills */}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {PERMISSION_PILLS.map((pill) => {
+                          const enabled = stf.permissions[pill.key];
+                          const disabled =
+                            isBusy ||
+                            Boolean(pill.requiresAndroid && !stf.permissions.canViewAndroid);
+                          return (
+                            <button
+                              key={pill.key}
+                              type="button"
+                              disabled={disabled}
+                              onClick={() => handleToggleStaffPermission(stf, pill.key)}
+                              aria-pressed={enabled}
+                              title={`Bấm để ${enabled ? 'tắt' : 'bật'} quyền ${pill.label}`}
+                              className={`inline-flex items-center gap-1 min-h-[28px] px-2.5 rounded-full border text-[11px] font-bold transition-all whitespace-nowrap ${
+                                disabled
+                                  ? 'bg-slate-50 border-slate-200 text-slate-400 cursor-not-allowed opacity-60'
+                                  : enabled
+                                    ? pill.activeClass
+                                    : 'bg-slate-50 border-slate-200 text-slate-400 hover:text-slate-600 hover:border-slate-300'
+                              }`}
+                            >
+                              {enabled && !disabled ? (
+                                <Check className="w-3 h-3 shrink-0 stroke-[2.75]" />
+                              ) : (
+                                <X className="w-3 h-3 shrink-0 opacity-60" />
+                              )}
+                              <span>{pill.shortLabel}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Mục 3 — Danh sách Admin phụ */}
           <div className="rounded-xl border border-slate-200/90 bg-white p-4 space-y-4">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -371,7 +930,7 @@ export const AccessManagementPanel: React.FC<AccessManagementPanelProps> = ({
                   aria-hidden="true"
                 />
                 <h3 className="text-sm font-bold text-slate-900">
-                  Mục 2 · Danh sách Admin phụ
+                  Mục 3 · Danh sách Admin phụ (Sửa được bảng giá)
                 </h3>
               </div>
               <span className="text-xs font-semibold text-slate-500 tabular-nums">

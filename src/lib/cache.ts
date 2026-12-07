@@ -2,6 +2,7 @@ import {
   AccessSettingsConfig,
   Category,
   PriceItem,
+  StaffAccount,
   StoreSettings,
   SubAdminAccount,
   WholesaleItem,
@@ -76,6 +77,7 @@ interface SerializedAccessConfigCache {
   staff_password: string;
   sub_admins: SubAdminAccount[];
   sub_admin_keys: string[];
+  staff_accounts?: StaffAccount[];
   updatedAt: string | null;
   updatedBy?: string;
   existsInDb: boolean;
@@ -436,6 +438,7 @@ export function loadAccessSettingsCache(): AccessSettingsConfig | null {
       staff_password: parsed.staff_password,
       sub_admins: Array.isArray(parsed.sub_admins) ? parsed.sub_admins : [],
       sub_admin_keys: Array.isArray(parsed.sub_admin_keys) ? parsed.sub_admin_keys : [],
+      staff_accounts: Array.isArray(parsed.staff_accounts) ? parsed.staff_accounts : [],
       updatedAt: reviveDate(parsed.updatedAt),
       updatedBy: parsed.updatedBy,
       existsInDb: Boolean(parsed.existsInDb),
@@ -452,6 +455,7 @@ export function saveAccessSettingsCache(config: AccessSettingsConfig): void {
       staff_password: config.staff_password,
       sub_admins: config.sub_admins,
       sub_admin_keys: config.sub_admin_keys,
+      staff_accounts: config.staff_accounts,
       updatedAt: serializeDate(config.updatedAt),
       updatedBy: config.updatedBy,
       existsInDb: config.existsInDb,

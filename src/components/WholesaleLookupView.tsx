@@ -281,6 +281,9 @@ function formatCompactQuoteDate(date: Date | null | undefined): {
 interface WholesalePartDetailBlockProps {
   card: WholesaleComparisonCardData;
   isAdmin: boolean;
+  canViewWholesaleCost: boolean;
+  canViewSupplierName: boolean;
+  supplierAliasMap: Map<string, string>;
   copiedRowKey: string | null;
   onCopyQuote: (
     card: WholesaleComparisonCardData,
@@ -296,6 +299,9 @@ interface WholesalePartDetailBlockProps {
 const WholesalePartDetailBlock: React.FC<WholesalePartDetailBlockProps> = ({
   card,
   isAdmin,
+  canViewWholesaleCost,
+  canViewSupplierName,
+  supplierAliasMap,
   copiedRowKey,
   onCopyQuote,
   onQuickEditQuote,
@@ -320,7 +326,7 @@ const WholesalePartDetailBlock: React.FC<WholesalePartDetailBlockProps> = ({
         const lowestCustomerText = sortedQuotes[0]
           ? calculateCustomerPriceFromWholesale(sortedQuotes[0].amount).displayPrice
           : '';
-        const headerBadgeText = isAdmin
+        const headerBadgeText = canViewWholesaleCost
           ? `${distinctSupplierCount} NCC · Từ ${lowestCostText}`
           : `${distinctSupplierCount} NCC · Từ ${lowestCustomerText}`;
 
@@ -364,9 +370,14 @@ const WholesalePartDetailBlock: React.FC<WholesalePartDetailBlockProps> = ({
                 const isCopied = copiedRowKey === rowKey;
                 const isFirstCheapest = qIdx === 0 && quote.amount > 0;
                 const customerPrice = calculateCustomerPriceFromWholesale(quote.amount);
+                const displaySupplierName = canViewSupplierName
+                  ? sanitizeUniformText(quote.supplierName)
+                  : (supplierAliasMap.get(quote.supplierId) ?? `NCC ${qIdx + 1}`);
                 const secondaryMetaText = [
                   quote.label ? sanitizeUniformText(quote.label) : '',
-                  quote.supplierNote ? sanitizeUniformText(quote.supplierNote) : '',
+                  canViewSupplierName && quote.supplierNote
+                    ? sanitizeUniformText(quote.supplierNote)
+                    : '',
                   dateInfo.text,
                 ]
                   .filter(Boolean)
@@ -377,11 +388,11 @@ const WholesalePartDetailBlock: React.FC<WholesalePartDetailBlockProps> = ({
                     key={rowKey}
                     className="px-3.5 py-2.5 bg-white hover:bg-slate-50/50 transition-colors flex items-center justify-between gap-2.5"
                   >
-                    {/* Left: Supplier Name + "Rẻ nhất" + Secondary Metadata */}
+                    {/* Left: Supplier Name (or masked NCC 1/2...) + "Rẻ nhất" + Secondary Metadata */}
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5 min-w-0">
                         <span className="text-[16px] font-bold text-[#0F172A] truncate">
-                          {sanitizeUniformText(quote.supplierName)}
+                          {displaySupplierName}
                         </span>
                         {isFirstCheapest && (
                           <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-[#16A34A] text-white text-[11px] font-bold whitespace-nowrap shrink-0">
@@ -397,14 +408,14 @@ const WholesalePartDetailBlock: React.FC<WholesalePartDetailBlockProps> = ({
                       )}
                     </div>
 
-                    {/* Right: Customer Price Badge (+ Admin-Only Cost Price below) & Actions */}
+                    {/* Right: Customer Price Badge (+ Cost Price when permitted) & Actions */}
                     <div className="flex items-center gap-1.5 shrink-0">
                       <div className="flex flex-col items-end">
                         <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-[#EFF6FF] border border-[#BFDBFE] text-[15px] sm:text-[16px] font-bold text-[#1D4ED8] tabular-nums whitespace-nowrap">
                           Khách: {customerPrice.displayPrice}
                         </span>
 
-                        {isAdmin && (
+                        {canViewWholesaleCost && (
                           <span className="text-[13px] font-semibold text-gray-600 tabular-nums whitespace-nowrap mt-0.5 pr-0.5">
                             Vốn: {quote.displayPrice}
                           </span>
@@ -434,8 +445,8 @@ const WholesalePartDetailBlock: React.FC<WholesalePartDetailBlockProps> = ({
                           <button
                             type="button"
                             onClick={() => onQuickEditQuote(card, quote)}
-                            aria-label={`Sửa nhanh giá ${quote.supplierName}`}
-                            title={`Sửa nhanh giá ${quote.supplierName}`}
+                            aria-label={`Sửa nhanh giá ${displaySupplierName}`}
+                            title={`Sửa nhanh giá ${displaySupplierName}`}
                             className="min-h-[30px] min-w-[30px] w-7.5 h-7.5 flex items-center justify-center rounded-lg border border-slate-200/90 bg-white text-slate-500 hover:text-blue-700 hover:border-blue-300 hover:bg-blue-50/50 transition-colors active:scale-[0.95]"
                           >
                             <Pencil className="w-3.5 h-3.5" />
@@ -468,6 +479,8 @@ interface WholesaleLookupViewProps {
   items: WholesaleItem[];
   loading: boolean;
   isAdmin: boolean;
+  canViewWholesaleCost?: boolean;
+  canViewSupplierName?: boolean;
   onNotify: (msg: string) => void;
 }
 
@@ -476,6 +489,8 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
   items,
   loading,
   isAdmin,
+  canViewWholesaleCost = isAdmin,
+  canViewSupplierName = true,
   onNotify,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
@@ -517,6 +532,15 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
     for (const s of suppliers) {
       map.set(s.id, s);
     }
+    return map;
+  }, [suppliers]);
+
+  // Deterministic anonymized aliases ("NCC 1", "NCC 2", ...) when canViewSupplierName is false
+  const supplierAliasMap = useMemo(() => {
+    const map = new Map<string, string>();
+    suppliers.forEach((s, idx) => {
+      map.set(s.id, `NCC ${idx + 1}`);
+    });
     return map;
   }, [suppliers]);
 
@@ -1352,6 +1376,9 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
                                 <WholesalePartDetailBlock
                                   card={group.screenCard}
                                   isAdmin={isAdmin}
+                                  canViewWholesaleCost={canViewWholesaleCost}
+                                  canViewSupplierName={canViewSupplierName}
+                                  supplierAliasMap={supplierAliasMap}
                                   copiedRowKey={copiedRowKey}
                                   onCopyQuote={handleCopyQuote}
                                   onQuickEditQuote={(card, quote) =>
@@ -1363,6 +1390,9 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
                                 <WholesalePartDetailBlock
                                   card={group.batteryCard}
                                   isAdmin={isAdmin}
+                                  canViewWholesaleCost={canViewWholesaleCost}
+                                  canViewSupplierName={canViewSupplierName}
+                                  supplierAliasMap={supplierAliasMap}
                                   copiedRowKey={copiedRowKey}
                                   onCopyQuote={handleCopyQuote}
                                   onQuickEditQuote={(card, quote) =>

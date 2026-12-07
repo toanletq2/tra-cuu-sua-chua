@@ -262,6 +262,8 @@ export const ACCESS_LIMITS = {
   PASSWORD_MAX: 60,
   SUB_ADMIN_NAME_MAX: 60,
   SUB_ADMINS_MAX: 20,
+  STAFF_NAME_MAX: 60,
+  STAFF_ACCOUNTS_MAX: 50,
 } as const;
 
 export interface SubAdminAccount {
@@ -270,10 +272,25 @@ export interface SubAdminAccount {
   password: string;
 }
 
+export interface StaffPermissions {
+  canViewIphone: boolean;
+  canViewAndroid: boolean;
+  canViewWholesaleCost: boolean;
+  canViewSupplierName: boolean;
+}
+
+export interface StaffAccount {
+  id: string;
+  name: string;
+  password: string;
+  permissions: StaffPermissions;
+}
+
 export interface AccessSettingsConfig {
   staff_password: string;
   sub_admins: SubAdminAccount[];
   sub_admin_keys: string[];
+  staff_accounts: StaffAccount[];
   updatedAt: Date | null;
   updatedBy?: string;
   existsInDb: boolean;
@@ -283,6 +300,8 @@ export type StoredPasswordSession =
   | {
       role: 'staff';
       password: string;
+      staffAccountId?: string;
+      staffAccountName?: string;
     }
   | {
       role: 'sub_admin';

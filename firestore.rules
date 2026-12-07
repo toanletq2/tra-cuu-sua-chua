@@ -163,14 +163,40 @@ service cloud.firestore {
         && entry.password is string && entry.password.size() >= 3 && entry.password.size() <= 60;
     }
 
+    function isValidStaffPermissions(perms) {
+      return perms is map
+        && perms.keys().hasAll(['canViewIphone', 'canViewAndroid', 'canViewWholesaleCost', 'canViewSupplierName'])
+        && perms.keys().hasOnly(['canViewIphone', 'canViewAndroid', 'canViewWholesaleCost', 'canViewSupplierName'])
+        && perms.canViewIphone is bool
+        && perms.canViewAndroid is bool
+        && perms.canViewWholesaleCost is bool
+        && perms.canViewSupplierName is bool;
+    }
+
+    function isValidStaffAccountEntry(entry) {
+      return entry is map
+        && entry.keys().hasAll(['id', 'name', 'password', 'permissions'])
+        && entry.keys().hasOnly(['id', 'name', 'password', 'permissions'])
+        && entry.id is string && isValidId(entry.id)
+        && entry.name is string && entry.name.size() >= 1 && entry.name.size() <= 60
+        && entry.password is string && entry.password.size() >= 3 && entry.password.size() <= 60
+        && isValidStaffPermissions(entry.permissions);
+    }
+
     function isValidAccessSettings(data) {
       return data.keys().hasAll(['staff_password', 'sub_admins', 'sub_admin_keys', 'updatedAt', 'updatedBy'])
-        && data.keys().hasOnly(['staff_password', 'sub_admins', 'sub_admin_keys', 'updatedAt', 'updatedBy'])
+        && data.keys().hasOnly(['staff_password', 'sub_admins', 'sub_admin_keys', 'staff_accounts', 'updatedAt', 'updatedBy'])
         && data.staff_password is string && data.staff_password.size() >= 3 && data.staff_password.size() <= 60
         && data.sub_admins is list && data.sub_admins.size() >= 0 && data.sub_admins.size() <= 20
         && (data.sub_admins.size() == 0 || isValidSubAdminEntry(data.sub_admins[0]))
         && data.sub_admin_keys is list && data.sub_admin_keys.size() == data.sub_admins.size()
         && (data.sub_admin_keys.size() == 0 || (data.sub_admin_keys[0] is string && isValidId(data.sub_admin_keys[0])))
+        && (!('staff_accounts' in data) || (
+          data.staff_accounts is list
+          && data.staff_accounts.size() >= 0
+          && data.staff_accounts.size() <= 50
+          && (data.staff_accounts.size() == 0 || isValidStaffAccountEntry(data.staff_accounts[0]))
+        ))
         && data.updatedAt is timestamp && data.updatedAt == request.time
         && data.updatedBy is string && isValidId(data.updatedBy) && data.updatedBy == request.auth.uid;
     }
@@ -202,7 +228,7 @@ service cloud.firestore {
         && isValidAccessSettings(incoming())
         && (
           isAdmin()
-          && incoming().diff(existing()).affectedKeys().hasOnly(['staff_password', 'sub_admins', 'sub_admin_keys', 'updatedAt', 'updatedBy'])
+          && incoming().diff(existing()).affectedKeys().hasOnly(['staff_password', 'sub_admins', 'sub_admin_keys', 'staff_accounts', 'updatedAt', 'updatedBy'])
         );
 
       allow delete: if false;

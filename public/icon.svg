@@ -1,44 +1,58 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <defs>
-    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" stop-color="#2563EB" />
-      <stop offset="52%" stop-color="#1D4ED8" />
-      <stop offset="100%" stop-color="#163288" />
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#2563EB"/>
+      <stop offset="55%" stop-color="#1D4ED8"/>
+      <stop offset="100%" stop-color="#1E3A8A"/>
     </linearGradient>
-    <linearGradient id="wrenchGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#7DD3FC" />
-      <stop offset="100%" stop-color="#38BDF8" />
+    <linearGradient id="gloss" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="screenLayer" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#93C5FD" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#60A5FA" stop-opacity="0.72"/>
+    </linearGradient>
+    <linearGradient id="badge" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FBBF24"/>
+      <stop offset="100%" stop-color="#EA580C"/>
     </linearGradient>
   </defs>
 
-  <rect width="512" height="512" rx="112" fill="url(#bgGrad)" />
+  <!-- App Tile Background (Synced with TQ2 Mobile) -->
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <path d="M 112 0 H 400 A 112 112 0 0 1 512 112 V 210 Q 256 260 0 210 V 112 A 112 112 0 0 1 112 0 Z" fill="url(#gloss)"/>
 
-  <!-- Bold White Monogram T -->
-  <g fill="#FFFFFF">
-    <rect x="78" y="152" width="154" height="36" rx="4" />
-    <rect x="134" y="152" width="42" height="196" rx="4" />
-  </g>
+  <!-- Layered Display / Glass Panel Behind Phone Screen (Screen Repair Cue) -->
+  <rect x="130" y="76" width="252" height="328" rx="44" fill="url(#screenLayer)"/>
 
-  <!-- Bold White Monogram Q Ring -->
-  <circle
-    cx="336"
-    cy="250"
-    r="82"
-    fill="none"
-    stroke="#FFFFFF"
-    stroke-width="38"
-  />
+  <!-- Primary White Smartphone Display Card -->
+  <rect x="104" y="108" width="304" height="330" rx="48" fill="#FFFFFF"/>
 
-  <!-- Blue gap behind wrench for clean crossover -->
-  <g transform="translate(382 312) rotate(45)">
-    <rect x="-52" y="-19" width="104" height="38" rx="19" fill="#183A9E" />
-  </g>
+  <!-- Subtle Screen Glass Reflection Diagonal -->
+  <path d="M 152 108 H 222 L 104 236 V 156 A 48 48 0 0 1 152 108 Z" fill="#EFF6FF" opacity="0.85"/>
 
-  <!-- Sky-Blue Precision Wrench as Q Tail -->
-  <g transform="translate(382 312) rotate(45)">
-    <path
-      d="M -52 -13 C -44 -26 -24 -26 -14 -12 L 14 -12 C 24 -26 44 -26 52 -13 L 34 -13 L 34 13 L 52 13 C 44 26 24 26 14 12 L -14 12 C -24 26 -44 26 -52 13 L -34 13 L -34 -13 Z"
-      fill="url(#wrenchGrad)"
-    />
-  </g>
+  <!-- Smartphone Dynamic Island Pill -->
+  <rect x="216" y="132" width="80" height="14" rx="7" fill="#DBEAFE"/>
+
+  <!-- Brand Monogram TQ2 -->
+  <text x="256" y="268" text-anchor="middle" font-family="'Segoe UI', system-ui, -apple-system, Roboto, sans-serif" font-size="122" font-weight="900" letter-spacing="-4" fill="#1D4ED8">TQ2</text>
+
+  <!-- BẢNG GIÁ Subtitle Pill -->
+  <rect x="148" y="294" width="216" height="44" rx="22" fill="#EFF6FF"/>
+  <text x="256" y="324" text-anchor="middle" font-family="'Segoe UI', system-ui, -apple-system, Roboto, sans-serif" font-size="25" font-weight="800" letter-spacing="2.5" fill="#1E40AF">BẢNG GIÁ</text>
+
+  <!-- Mini Price-Row Bars + Screen Indicator -->
+  <rect x="166" y="362" width="108" height="11" rx="5.5" fill="#CBD5E1"/>
+  <rect x="288" y="362" width="58" height="11" rx="5.5" fill="#3B82F6"/>
+  <rect x="166" y="384" width="84" height="11" rx="5.5" fill="#E2E8F0"/>
+  <rect x="266" y="384" width="80" height="11" rx="5.5" fill="#10B981"/>
+
+  <!-- Home Indicator Bar -->
+  <rect x="214" y="416" width="84" height="7" rx="3.5" fill="#CBD5E1"/>
+
+  <!-- Amber-Orange Lookup Magnifier Badge at Top-Right (Distinct from TQ2 Mobile Green Check) -->
+  <circle cx="394" cy="134" r="54" fill="url(#badge)" stroke="#1D4ED8" stroke-width="11"/>
+  <circle cx="388" cy="128" r="20" fill="none" stroke="#FFFFFF" stroke-width="10"/>
+  <line x1="403" y1="143" x2="419" y2="159" stroke="#FFFFFF" stroke-width="11" stroke-linecap="round"/>
 </svg>

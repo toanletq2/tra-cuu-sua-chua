@@ -7,22 +7,27 @@ export type SyncIssueType = 'quota' | 'offline' | null;
 interface OfflineIndicatorProps {
   syncIssue?: SyncIssueType;
   retrying?: boolean;
+  hasBottomNav?: boolean;
   onRetrySync?: () => void;
 }
 
 export const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
   syncIssue = null,
   retrying = false,
+  hasBottomNav = false,
   onRetrySync,
 }) => {
   const isOnline = useOnlineStatus();
+  const bottomPositionClass = hasBottomNav
+    ? 'bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))]'
+    : 'bottom-[calc(1rem+env(safe-area-inset-bottom,0px))]';
 
   if (!isOnline || syncIssue === 'offline') {
     return (
       <div
         role="status"
         aria-live="polite"
-        className="fixed left-3 sm:left-5 bottom-[calc(1rem+env(safe-area-inset-bottom,0px))] z-50 flex items-center gap-2 rounded-xl bg-amber-600 px-3.5 py-2 text-xs font-bold text-white shadow-lg max-w-[92vw]"
+        className={`fixed left-3 sm:left-5 ${bottomPositionClass} z-50 flex items-center gap-2 rounded-xl bg-amber-600 px-3.5 py-2 text-xs font-bold text-white shadow-lg max-w-[92vw]`}
       >
         <WifiOff className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
         <span>Đang ngoại tuyến — hiển thị dữ liệu đã lưu tạm</span>
@@ -35,7 +40,7 @@ export const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
       <div
         role="status"
         aria-live="polite"
-        className="fixed left-3 sm:left-5 bottom-[calc(1rem+env(safe-area-inset-bottom,0px))] z-50 flex items-center gap-2.5 rounded-xl bg-amber-700/95 backdrop-blur-xs px-3.5 py-2 text-xs font-semibold text-white shadow-lg max-w-[92vw]"
+        className={`fixed left-3 sm:left-5 ${bottomPositionClass} z-50 flex items-center gap-2.5 rounded-xl bg-amber-700/95 backdrop-blur-xs px-3.5 py-2 text-xs font-semibold text-white shadow-lg max-w-[92vw]`}
       >
         <Database className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
         <span className="leading-snug">

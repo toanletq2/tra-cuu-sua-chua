@@ -20,10 +20,10 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'Tra Cứu Giá Sửa Chữa Điện Thoại',
-          short_name: 'Tra Cứu Giá',
+          name: 'TQ2 · Tra Cứu Giá Sửa Chữa',
+          short_name: 'TQ2 Bảng Giá',
           description:
-            'Ứng dụng tra cứu bảng giá sửa chữa điện thoại nhanh chóng, tối ưu cho di động.',
+            'Ứng dụng tra cứu bảng giá sửa chữa điện thoại & giá màn hình nhanh chóng, tối ưu cho di động.',
           theme_color: '#1D4ED8',
           background_color: '#1D4ED8',
           display: 'standalone',
@@ -55,36 +55,6 @@ export default defineConfig(() => {
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           navigateFallback: '/index.html',
-          runtimeCaching: [
-            {
-              urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'google-fonts-cache',
-                expiration: {
-                  maxEntries: 10,
-                  maxAgeSeconds: 60 * 60 * 24 * 365,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-            {
-              urlPattern: /^https:\/\/fonts\.gstatic\.com\/.*/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'gstatic-fonts-cache',
-                expiration: {
-                  maxEntries: 10,
-                  maxAgeSeconds: 60 * 60 * 24 * 365,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-          ],
         },
         devOptions: {
           enabled: true,

@@ -10,6 +10,8 @@ import {
 import {
   ACCESS_LIMITS,
   AccessSettingsConfig,
+  StaffAccount,
+  StaffPermissions,
   StoredPasswordSession,
   SubAdminAccount,
 } from '../types';
@@ -23,13 +25,45 @@ const ACCESS_CONFIG_DOC_ID = 'config';
 
 let knownAccessDocExists: boolean | null = null;
 
+export const DEFAULT_SHARED_STAFF_PERMISSIONS: StaffPermissions = {
+  canViewIphone: true,
+  canViewAndroid: true,
+  canViewWholesaleCost: false,
+  canViewSupplierName: false,
+};
+
+export const FULL_ADMIN_PERMISSIONS: StaffPermissions = {
+  canViewIphone: true,
+  canViewAndroid: true,
+  canViewWholesaleCost: true,
+  canViewSupplierName: true,
+};
+
 export const DEFAULT_ACCESS_SETTINGS: AccessSettingsConfig = {
   staff_password: DEFAULT_STAFF_PASSWORD,
   sub_admins: [],
   sub_admin_keys: [],
+  staff_accounts: [],
   updatedAt: null,
   existsInDb: false,
 };
+
+export function normalizeStaffPermissions(
+  raw: Partial<StaffPermissions> | Record<string, unknown> | null | undefined
+): StaffPermissions {
+  const canViewIphone = Boolean(raw && 'canViewIphone' in raw ? raw.canViewIphone : true);
+  const canViewAndroid = Boolean(raw && 'canViewAndroid' in raw ? raw.canViewAndroid : true);
+  const canViewWholesaleCost =
+    canViewAndroid && Boolean(raw && 'canViewWholesaleCost' in raw ? raw.canViewWholesaleCost : false);
+  const canViewSupplierName =
+    canViewAndroid && Boolean(raw && 'canViewSupplierName' in raw ? raw.canViewSupplierName : false);
+  return {
+    canViewIphone,
+    canViewAndroid,
+    canViewWholesaleCost,
+    canViewSupplierName,
+  };
+}
 
 // Module-level active Sub-Admin write key (kept in memory; cleared immediately on sign-out or revocation)
 let activeSubAdminWriteKey: string | null = null;
@@ -183,6 +217,14 @@ export function createSubAdminId(): string {
 }
 
 /**
+ * Generate a safe Firestore-compliant ID (`^[a-zA-Z0-9_-]+$`) for a new Staff account.
+ */
+export function createStaffAccountId(): string {
+  const rand = Math.random().toString(36).slice(2, 8);
+  return `stf_${Date.now().toString(36)}_${rand}`;
+}
+
+/**
  * Subscribe to singleton /access_settings/config in real time.
  * Falls back to DEFAULT_ACCESS_SETTINGS (staff_password = '123456') when doc has not yet been created.
  * Automatically persists latest config to localStorage so offline / quota-exhausted sessions keep working.
@@ -221,6 +263,21 @@ export function subscribeAccessSettings(
         ? data.sub_admin_keys.map(String)
         : [];
 
+      const rawStaffAccounts = Array.isArray(data.staff_accounts) ? data.staff_accounts : [];
+      const staffAccounts: StaffAccount[] = rawStaffAccounts
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+        .map((item) => ({
+          id: String(item.id || '').trim(),
+          name: String(item.name || '').trim(),
+          password: String(item.password || ''),
+          permissions: normalizeStaffPermissions(
+            item.permissions && typeof item.permissions === 'object'
+              ? (item.permissions as Record<string, unknown>)
+              : undefined
+          ),
+        }))
+        .filter((item) => item.id.length > 0 && item.name.length > 0 && item.password.length > 0);
+
       const nextConfig: AccessSettingsConfig = {
         staff_password:
           typeof data.staff_password === 'string' && data.staff_password.length > 0
@@ -228,6 +285,7 @@ export function subscribeAccessSettings(
             : DEFAULT_STAFF_PASSWORD,
         sub_admins: subAdmins,
         sub_admin_keys: subAdminKeys,
+        staff_accounts: staffAccounts,
         updatedAt: toDateOrNull(data.updatedAt),
         updatedBy: data.updatedBy ? String(data.updatedBy) : undefined,
         existsInDb: true,
@@ -254,6 +312,7 @@ export function subscribeAccessSettings(
 export async function saveAccessSettings(input: {
   staff_password: string;
   sub_admins: SubAdminAccount[];
+  staff_accounts?: StaffAccount[];
 }): Promise<void> {
   const uid = auth.currentUser?.uid;
   if (!uid) {
@@ -272,6 +331,11 @@ export async function saveAccessSettings(input: {
 
   if (input.sub_admins.length > ACCESS_LIMITS.SUB_ADMINS_MAX) {
     throw new Error(`Tối đa ${ACCESS_LIMITS.SUB_ADMINS_MAX} tài khoản Admin phụ.`);
+  }
+
+  const rawStaffList = input.staff_accounts ?? [];
+  if (rawStaffList.length > ACCESS_LIMITS.STAFF_ACCOUNTS_MAX) {
+    throw new Error(`Tối đa ${ACCESS_LIMITS.STAFF_ACCOUNTS_MAX} tài khoản Nhân viên.`);
   }
 
   const seenPasswords = new Set<string>([cleanStaffPassword]);
@@ -294,11 +358,42 @@ export async function saveAccessSettings(input: {
     }
     if (seenPasswords.has(password)) {
       throw new Error(
-        `Mật khẩu của "${name}" bị trùng với mật khẩu Nhân viên hoặc Admin phụ khác.`
+        `Mật khẩu của "${name}" bị trùng với mật khẩu khác trong hệ thống.`
       );
     }
     seenPasswords.add(password);
     cleanSubAdmins.push({ id, name, password });
+  }
+
+  const cleanStaffAccounts: StaffAccount[] = [];
+  for (const stf of rawStaffList) {
+    const id = stf.id.trim();
+    const name = stf.name.trim().slice(0, ACCESS_LIMITS.STAFF_NAME_MAX);
+    const password = stf.password.trim();
+
+    if (!id || !name) {
+      throw new Error('Tên nhân viên không được để trống.');
+    }
+    if (
+      password.length < ACCESS_LIMITS.PASSWORD_MIN ||
+      password.length > ACCESS_LIMITS.PASSWORD_MAX
+    ) {
+      throw new Error(
+        `Mật khẩu Nhân viên "${name}" phải từ ${ACCESS_LIMITS.PASSWORD_MIN} đến ${ACCESS_LIMITS.PASSWORD_MAX} ký tự.`
+      );
+    }
+    if (seenPasswords.has(password)) {
+      throw new Error(
+        `Mật khẩu của nhân viên "${name}" bị trùng với mật khẩu khác trong hệ thống.`
+      );
+    }
+    seenPasswords.add(password);
+    cleanStaffAccounts.push({
+      id,
+      name,
+      password,
+      permissions: normalizeStaffPermissions(stf.permissions),
+    });
   }
 
   const subAdminKeys = await Promise.all(
@@ -317,6 +412,7 @@ export async function saveAccessSettings(input: {
       staff_password: cleanStaffPassword,
       sub_admins: cleanSubAdmins,
       sub_admin_keys: subAdminKeys,
+      staff_accounts: cleanStaffAccounts,
       updatedAt: serverTimestamp(),
       updatedBy: uid,
     };
@@ -339,7 +435,7 @@ export function verifyPasswordAgainstConfig(
   enteredPassword: string,
   config: AccessSettingsConfig
 ):
-  | { role: 'staff'; password: string }
+  | { role: 'staff'; password: string; staffAccount?: StaffAccount }
   | { role: 'sub_admin'; subAdmin: SubAdminAccount }
   | null {
   const trimmed = enteredPassword.trim();
@@ -347,6 +443,11 @@ export function verifyPasswordAgainstConfig(
 
   if (trimmed === config.staff_password) {
     return { role: 'staff', password: trimmed };
+  }
+
+  const matchedStaff = config.staff_accounts.find((stf) => stf.password === trimmed);
+  if (matchedStaff) {
+    return { role: 'staff', password: trimmed, staffAccount: matchedStaff };
   }
 
   const matchedSub = config.sub_admins.find((sub) => sub.password === trimmed);
@@ -363,12 +464,27 @@ export function verifyPasswordAgainstConfig(
 export function validateStoredSessionAgainstConfig(
   session: StoredPasswordSession | null,
   config: AccessSettingsConfig
-): { valid: true; subAdmin?: SubAdminAccount } | { valid: false; reason: string } {
+):
+  | { valid: true; subAdmin?: SubAdminAccount; staffAccount?: StaffAccount }
+  | { valid: false; reason: string } {
   if (!session) {
     return { valid: false, reason: '' };
   }
 
   if (session.role === 'staff') {
+    if (session.staffAccountId) {
+      const matchedStaff = config.staff_accounts.find(
+        (stf) => stf.id === session.staffAccountId && stf.password === session.password
+      );
+      if (matchedStaff) {
+        return { valid: true, staffAccount: matchedStaff };
+      }
+      return {
+        valid: false,
+        reason: 'Tài khoản nhân viên đã bị đổi mật khẩu hoặc thu hồi. Vui lòng đăng nhập lại.',
+      };
+    }
+
     if (session.password === config.staff_password) {
       return { valid: true };
     }
@@ -397,7 +513,19 @@ export function loadStoredPasswordSession(): StoredPasswordSession | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<StoredPasswordSession>;
     if (parsed?.role === 'staff' && typeof parsed.password === 'string' && parsed.password) {
-      return { role: 'staff', password: parsed.password };
+      return {
+        role: 'staff',
+        password: parsed.password,
+        ...(typeof parsed.staffAccountId === 'string' && parsed.staffAccountId
+          ? {
+              staffAccountId: parsed.staffAccountId,
+              staffAccountName:
+                typeof parsed.staffAccountName === 'string'
+                  ? parsed.staffAccountName
+                  : 'Nhân viên',
+            }
+          : {}),
+      };
     }
     if (
       parsed?.role === 'sub_admin' &&

@@ -8,7 +8,6 @@ import {
 } from 'firebase/auth';
 import {
   ArrowLeft,
-  ArrowLeftRight,
   Check,
   ChevronDown,
   ChevronRight,
@@ -16,11 +15,13 @@ import {
   Copy,
   LayoutGrid,
   List,
+  Lock,
   LogOut,
   MapPin,
   Phone,
   Search,
   ShieldCheck,
+  Smartphone,
   X,
 } from 'lucide-react';
 import packageJson from '../package.json';
@@ -40,6 +41,8 @@ import {
   clearStoredPasswordSession,
   computeSubAdminKey,
   DEFAULT_ACCESS_SETTINGS,
+  DEFAULT_SHARED_STAFF_PERMISSIONS,
+  FULL_ADMIN_PERMISSIONS,
   loadStoredPasswordSession,
   saveStoredPasswordSession,
   setActiveSubAdminWriteKey,
@@ -91,6 +94,7 @@ import {
   AccessSettingsConfig,
   Category,
   PriceItem,
+  StaffPermissions,
   StoredPasswordSession,
   StoreSettings,
   WholesaleItem,
@@ -501,6 +505,57 @@ function PriceLookupApp() {
   const canAdminister = isPrimaryAdmin || isSubAdmin;
   const isUnlocked = isPrimaryAdmin || isSubAdmin || isStaff;
 
+  const effectivePermissions = useMemo<StaffPermissions>(() => {
+    if (canAdminister) {
+      return FULL_ADMIN_PERMISSIONS;
+    }
+    if (sessionValidation.valid && sessionValidation.staffAccount) {
+      return sessionValidation.staffAccount.permissions;
+    }
+    if (passwordSession?.role === 'staff' && passwordSession.staffAccountId) {
+      const cachedMatch = accessSettings.staff_accounts?.find(
+        (stf) => stf.id === passwordSession.staffAccountId
+      );
+      if (cachedMatch) {
+        return cachedMatch.permissions;
+      }
+    }
+    return DEFAULT_SHARED_STAFF_PERMISSIONS;
+  }, [canAdminister, sessionValidation, passwordSession, accessSettings.staff_accounts]);
+
+  const canViewAnyCatalog =
+    effectivePermissions.canViewIphone || effectivePermissions.canViewAndroid;
+  const showBottomTabBar =
+    isUnlocked &&
+    !routeIsAdmin &&
+    effectivePermissions.canViewIphone &&
+    effectivePermissions.canViewAndroid;
+
+  // Keep homeMode aligned with staff permissions (instant realtime enforcement when Admin edits permissions)
+  useEffect(() => {
+    if (!isUnlocked) return;
+    if (
+      homeMode === 'retail' &&
+      !effectivePermissions.canViewIphone &&
+      effectivePermissions.canViewAndroid
+    ) {
+      setHomeModeDirection(1);
+      setHomeMode('wholesale');
+    } else if (
+      homeMode === 'wholesale' &&
+      !effectivePermissions.canViewAndroid &&
+      effectivePermissions.canViewIphone
+    ) {
+      setHomeModeDirection(-1);
+      setHomeMode('retail');
+    }
+  }, [
+    isUnlocked,
+    homeMode,
+    effectivePermissions.canViewIphone,
+    effectivePermissions.canViewAndroid,
+  ]);
+
   // Auto-revoke Staff / Sub-Admin session immediately when Primary Admin changes or deletes password
   useEffect(() => {
     let cancelled = false;
@@ -656,7 +711,8 @@ function PriceLookupApp() {
     showToast,
   ]);
 
-  const needsWholesaleData = homeMode === 'wholesale' || routeIsAdmin;
+  const needsWholesaleData =
+    (homeMode === 'wholesale' && effectivePermissions.canViewAndroid) || routeIsAdmin;
 
   // Lazy + version-synced Wholesale (ANDROID) fetch:
   // 1) Never queries wholesale collections while user stays on IPHONE tab.
@@ -1014,11 +1070,21 @@ function PriceLookupApp() {
       const nextSession: StoredPasswordSession = {
         role: 'staff',
         password: matched.password,
+        ...(matched.staffAccount
+          ? {
+              staffAccountId: matched.staffAccount.id,
+              staffAccountName: matched.staffAccount.name,
+            }
+          : {}),
       };
       saveStoredPasswordSession(nextSession);
       setPasswordSession(nextSession);
       if (routeIsAdmin) navigateTo(false);
-      showToast('Đã đăng nhập chế độ Nhân viên');
+      showToast(
+        matched.staffAccount
+          ? `Đã đăng nhập Nhân viên · ${matched.staffAccount.name}`
+          : 'Đã đăng nhập chế độ Nhân viên'
+      );
       return { ok: true };
     }
 
@@ -1170,7 +1236,7 @@ function PriceLookupApp() {
                     href="/"
                     onClick={(e) => {
                       e.preventDefault();
-                      if (homeMode !== 'retail') {
+                      if (homeMode !== 'retail' && effectivePermissions.canViewIphone) {
                         setHomeModeDirection(-1);
                         setHomeMode('retail');
                       }
@@ -1191,40 +1257,6 @@ function PriceLookupApp() {
                         {activeSettings.hotline}
                       </a>
                     )}
-
-                    {/* Prominent IPHONE ⇄ ANDROID Mode Switch Button (Unlocked for all users) */}
-                    {(() => {
-                      const isWholesaleMode = homeMode === 'wholesale';
-                      return (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setHomeModeDirection(isWholesaleMode ? -1 : 1);
-                            setHomeMode(isWholesaleMode ? 'retail' : 'wholesale');
-                            if (window.scrollY > 0) {
-                              window.scrollTo({ top: 0, behavior: 'smooth' });
-                            }
-                          }}
-                          aria-pressed={isWholesaleMode}
-                          aria-label={
-                            isWholesaleMode
-                              ? 'Đang ở chế độ ANDROID - Bấm để chuyển sang IPHONE'
-                              : 'Đang ở chế độ IPHONE - Bấm để chuyển sang ANDROID'
-                          }
-                          className={`inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[38px] px-3 sm:px-3.5 rounded-lg text-[15px] sm:text-base font-extrabold tracking-wide uppercase text-white shadow-xs transition-all whitespace-nowrap shrink-0 active:scale-[0.97] ${
-                            isWholesaleMode
-                              ? 'bg-[#059669] hover:bg-[#047857]'
-                              : 'bg-[#1D4ED8] hover:bg-[#1E40AF]'
-                          }`}
-                        >
-                          <span>{isWholesaleMode ? 'ANDROID' : 'IPHONE'}</span>
-                          <ArrowLeftRight
-                            className="w-3.5 h-3.5 sm:w-4 sm:h-4 opacity-90 shrink-0"
-                            aria-hidden="true"
-                          />
-                        </button>
-                      );
-                    })()}
 
                     {/* Quản trị button: strictly hidden for Nhân viên; shown for Admin phụ & Admin chính */}
                     {canAdminister && (
@@ -1254,8 +1286,10 @@ function PriceLookupApp() {
                   </div>
                 </div>
 
-                {/* Prominent Live Search Bar (smoothly collapses when switching to Wholesale mode) */}
-                <ExpandCollapse open={homeMode !== 'wholesale'}>
+                {/* Prominent Live Search Bar (shown only in iPhone retail mode when permitted) */}
+                <ExpandCollapse
+                  open={homeMode !== 'wholesale' && effectivePermissions.canViewIphone}
+                >
                   <form onSubmit={handleSearchSubmit} className="pb-2.5">
                     <div className="relative">
                       <Search
@@ -1304,13 +1338,28 @@ function PriceLookupApp() {
             </header>
 
             <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 pt-4 pb-10">
+              {!canViewAnyCatalog ? (
+                <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center max-w-md mx-auto mt-10 space-y-3 shadow-xs">
+                  <div className="w-12 h-12 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center mx-auto">
+                    <Lock className="w-6 h-6" aria-hidden="true" />
+                  </div>
+                  <h2 className="text-base font-bold text-slate-900">
+                    Chưa được cấp quyền xem bảng giá
+                  </h2>
+                  <p className="text-sm text-slate-600 leading-relaxed">
+                    Tài khoản của bạn hiện chưa được bật quyền xem bảng giá iPhone hoặc Android. Vui lòng liên hệ Admin chính để cấp quyền.
+                  </p>
+                </div>
+              ) : (
               <SlideTransition viewKey={homeMode} direction={homeModeDirection}>
-                {homeMode === 'wholesale' ? (
+                {homeMode === 'wholesale' && effectivePermissions.canViewAndroid ? (
                   <WholesaleLookupView
                     suppliers={wholesaleSuppliers}
                     items={wholesaleItems}
                     loading={loadingWholesale}
                     isAdmin={canAdminister}
+                    canViewWholesaleCost={effectivePermissions.canViewWholesaleCost}
+                    canViewSupplierName={effectivePermissions.canViewSupplierName}
                     onNotify={showToast}
                   />
                 ) : (
@@ -1762,10 +1811,17 @@ function PriceLookupApp() {
                   </SlideTransition>
                 )}
               </SlideTransition>
+              )}
             </main>
 
       {/* Clean Footer with Latest Price Update Timestamp, Store Info & App Version */}
-      <footer className="bg-white border-t border-slate-200/90 mt-auto">
+      <footer
+        className={`bg-white border-t border-slate-200/90 mt-auto ${
+          showBottomTabBar
+            ? 'pb-[calc(4.5rem+env(safe-area-inset-bottom,0px))]'
+            : ''
+        }`}
+      >
         <div className="max-w-7xl mx-auto px-4 sm:px-6 py-4 flex flex-col gap-2 text-xs text-slate-500">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div className="flex items-center gap-1.5">
@@ -1828,12 +1884,77 @@ function PriceLookupApp() {
         )}
       </AnimatePresence>
 
+      {/* Fixed Bottom Tab Bar: Giá iPhone · Giá Android (native mobile app style) */}
+      {showBottomTabBar && (
+        <nav
+          aria-label="Chuyển đổi bảng giá iPhone và Android"
+          className="fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200/90 shadow-[0_-4px_16px_rgba(15,23,42,0.06)] pb-[env(safe-area-inset-bottom,0px)]"
+        >
+          <div className="max-w-lg mx-auto px-3 py-2 grid grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              onClick={() => {
+                if (homeMode !== 'retail') {
+                  setHomeModeDirection(-1);
+                  setHomeMode('retail');
+                  if (window.scrollY > 0) {
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }
+                }
+              }}
+              aria-current={homeMode === 'retail' ? 'page' : undefined}
+              className={`min-h-[46px] px-3 rounded-xl flex items-center justify-center gap-2 text-sm sm:text-[15px] font-extrabold tracking-tight transition-all active:scale-[0.97] ${
+                homeMode === 'retail'
+                  ? 'bg-[#1D4ED8] text-white shadow-sm'
+                  : 'bg-slate-100/90 text-slate-600 hover:bg-slate-200/70 hover:text-slate-900'
+              }`}
+            >
+              <svg
+                viewBox="0 0 24 24"
+                fill="currentColor"
+                className="w-4 h-4 shrink-0"
+                aria-hidden="true"
+              >
+                <path d="M16.365 1.43c0 1.14-.493 2.27-1.177 3.08-.744.9-1.99 1.57-2.987 1.57-.12 0-.23-.02-.3-.03-.01-.06-.04-.22-.04-.39 0-1.15.572-2.27 1.206-2.98.804-.94 2.142-1.64 3.248-1.68.03.13.05.28.05.43zm4.565 15.71c-.03.07-.463 1.58-1.518 3.12-.945 1.34-1.94 2.71-3.43 2.71-1.517 0-1.9-.88-3.63-.88-1.698 0-2.302.91-3.67.91-1.377 0-2.332-1.26-3.428-2.8-1.287-1.82-2.323-4.63-2.323-7.28 0-4.28 2.797-6.55 5.552-6.55 1.448 0 2.675.95 3.6.95.865 0 2.222-1.01 3.902-1.01.613 0 2.886.06 4.374 2.19-.13.09-2.383 1.37-2.383 4.19 0 3.26 2.854 4.42 2.955 4.45z" />
+              </svg>
+              <span>Giá iPhone</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (homeMode !== 'wholesale') {
+                  setHomeModeDirection(1);
+                  setHomeMode('wholesale');
+                  if (window.scrollY > 0) {
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }
+                }
+              }}
+              aria-current={homeMode === 'wholesale' ? 'page' : undefined}
+              className={`min-h-[46px] px-3 rounded-xl flex items-center justify-center gap-2 text-sm sm:text-[15px] font-extrabold tracking-tight transition-all active:scale-[0.97] ${
+                homeMode === 'wholesale'
+                  ? 'bg-[#059669] text-white shadow-sm'
+                  : 'bg-slate-100/90 text-slate-600 hover:bg-slate-200/70 hover:text-slate-900'
+              }`}
+            >
+              <Smartphone className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>Giá Android</span>
+            </button>
+          </div>
+        </nav>
+      )}
+
       {/* Copy / Update Feedback Toast */}
       {toastMessage && (
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-[calc(1.25rem+env(safe-area-inset-bottom,0px))] right-4 sm:right-6 z-50 px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs sm:text-sm font-medium shadow-lg max-w-[92vw] sm:max-w-lg leading-snug break-words"
+          className={`fixed ${
+            showBottomTabBar
+              ? 'bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))]'
+              : 'bottom-[calc(1.25rem+env(safe-area-inset-bottom,0px))]'
+          } right-4 sm:right-6 z-50 px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs sm:text-sm font-medium shadow-lg max-w-[92vw] sm:max-w-lg leading-snug break-words`}
         >
           {toastMessage}
         </div>
@@ -1842,6 +1963,7 @@ function PriceLookupApp() {
       <OfflineIndicator
         syncIssue={syncIssue}
         retrying={retryingSync}
+        hasBottomNav={showBottomTabBar}
         onRetrySync={handleRetrySync}
       />
     </div>
