@@ -27,6 +27,7 @@ import {
   WholesaleSupplier,
 } from '../types';
 import { AccessManagementPanel } from './AccessManagementPanel';
+import { ExpandCollapse, SlideTransition } from './PageTransition';
 import { WholesaleAdminPanel } from './WholesaleAdminPanel';
 import {
   CATEGORY_COLOR_MAP,
@@ -432,8 +433,8 @@ Dòng iPhone 12 Series:
           </div>
         )}
 
-        {/* Store Settings Panel */}
-        {showStoreSettings && (
+        {/* Store Settings Panel (smooth expand/collapse) */}
+        <ExpandCollapse open={showStoreSettings}>
           <section className="bg-white rounded-[12px] border border-slate-200 p-5">
             <div className="flex items-center justify-between mb-4">
               <div>
@@ -503,7 +504,7 @@ Dòng iPhone 12 Series:
               </div>
             </form>
           </section>
-        )}
+        </ExpandCollapse>
 
         {/* Top Admin Section Switcher: Retail vs Wholesale */}
         <div
@@ -556,13 +557,17 @@ Dòng iPhone 12 Series:
           </button>
         </div>
 
+        <SlideTransition
+          viewKey={activeTab}
+          direction={activeTab === 'wholesale' ? 1 : -1}
+        >
         {activeTab === 'wholesale' ? (
           <WholesaleAdminPanel
             suppliers={wholesaleSuppliers}
             onNotify={onNotify}
           />
         ) : (
-          <>
+          <div className="space-y-5">
         {/* First-time Database Seed Banner */}
         {!hasFirestoreData && (
           <section className="bg-blue-50/70 rounded-[12px] border border-blue-200 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -1054,8 +1059,9 @@ Dòng iPhone 12 Series:
             )}
           </section>
         </div>
-          </>
+          </div>
         )}
+        </SlideTransition>
       </main>
     </div>
   );

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence } from 'motion/react';
 import {
   ArrowLeft,
   BatteryCharging,
@@ -47,6 +48,7 @@ import {
   loadWholesaleRecentSearches,
   saveWholesaleRecentSearchTerm,
 } from '../lib/cache';
+import { ExpandCollapse, SlideTransition } from './PageTransition';
 import { WholesaleQuickEditModal } from './WholesaleQuickEditModal';
 
 const DEBOUNCE_MS = 150;
@@ -687,12 +689,35 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
     }
   };
 
+  const [layerDirection, setLayerDirection] = useState<number>(1);
+  const [brandTabDirection, setBrandTabDirection] = useState<number>(1);
+
+  const handleSelectBrand = (nextBrand: WholesaleBrand | null) => {
+    if (!isShowingResults && nextBrand !== null) {
+      setLayerDirection(1);
+      setBrandTabDirection(1);
+    } else {
+      const prevIdx =
+        selectedBrand === null ? -1 : visibleBrandsList.indexOf(selectedBrand);
+      const nextIdx =
+        nextBrand === null ? -1 : visibleBrandsList.indexOf(nextBrand);
+      setBrandTabDirection(nextIdx >= prevIdx ? 1 : -1);
+    }
+    setSelectedBrand(nextBrand);
+  };
+
   const handleSearchChange = (nextVal: string) => {
+    if (!isShowingResults && nextVal.trim()) {
+      setLayerDirection(1);
+    } else if (isShowingResults && !nextVal.trim() && selectedBrand === null) {
+      setLayerDirection(-1);
+    }
     setSearchQuery(nextVal);
     setSelectedBrand(null);
   };
 
   const handleClearSearch = () => {
+    setLayerDirection(-1);
     setSearchQuery('');
     setDebouncedQuery('');
     setSelectedBrand(null);
@@ -701,17 +726,21 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
   };
 
   const handleReturnToBrandGrid = () => {
+    setLayerDirection(-1);
     setSearchQuery('');
     setDebouncedQuery('');
     setSelectedBrand(null);
     setExpandedKeys(new Set());
     recordedQueryRef.current = '';
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    if (window.scrollY > 0) {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
   };
 
   const handlePickRecentSearch = (term: string) => {
     const cleanTerm = sanitizeUniformText(term);
     if (!cleanTerm) return;
+    setLayerDirection(1);
     recordedQueryRef.current = normalizeText(cleanTerm);
     setRecentSearches((prev) => saveWholesaleRecentSearchTerm(prev, cleanTerm));
     setSelectedBrand(null);
@@ -1004,7 +1033,12 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
             </p>
           </div>
         </div>
-      ) : !isShowingResults ? (
+      ) : (
+        <SlideTransition
+          viewKey={isShowingResults ? 'wholesale-results' : 'wholesale-brands'}
+          direction={layerDirection}
+        >
+        {!isShowingResults ? (
         /* ================= LAYER 1: BRAND CARDS GRID ================= */
         <section aria-label="Chọn hãng điện thoại tra giá sỉ">
           <div className="flex items-baseline justify-between gap-2 mb-3 px-0.5">
@@ -1026,7 +1060,7 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
                 <button
                   key={brand}
                   type="button"
-                  onClick={() => setSelectedBrand(brand)}
+                  onClick={() => handleSelectBrand(brand)}
                   className={`group rounded-[12px] border ${visual.cardBg} ${visual.cardBorder} ${visual.cardHoverBorder} p-4 text-left transition-all hover:shadow-sm active:scale-[0.98] flex flex-col justify-between min-h-[132px] shadow-[0_1px_2px_rgba(15,23,42,0.04)]`}
                 >
                   <div className="flex items-center justify-between gap-2 w-full">
@@ -1076,7 +1110,7 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
             {isSearching && (
               <button
                 type="button"
-                onClick={() => setSelectedBrand(null)}
+                onClick={() => handleSelectBrand(null)}
                 className={`inline-flex items-center gap-1.5 min-h-[40px] px-3.5 rounded-xl text-sm font-semibold transition-colors whitespace-nowrap shrink-0 active:scale-[0.98] ${
                   selectedBrand === null
                     ? 'bg-emerald-600 text-white shadow-xs'
@@ -1108,7 +1142,7 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
                 <button
                   key={brand}
                   type="button"
-                  onClick={() => setSelectedBrand(brand)}
+                  onClick={() => handleSelectBrand(brand)}
                   className={`inline-flex items-center gap-1.5 min-h-[40px] px-3.5 rounded-xl text-sm font-semibold transition-colors whitespace-nowrap shrink-0 active:scale-[0.98] ${
                     isActive
                       ? `${visual.activeTabBg} shadow-xs`
@@ -1132,6 +1166,16 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
               );
             })}
           </nav>
+
+          <SlideTransition
+            viewKey={
+              isSearching
+                ? `ws-search-${selectedBrand ?? 'all'}`
+                : `ws-brand-${selectedBrand ?? 'none'}`
+            }
+            direction={brandTabDirection}
+            className="space-y-3"
+          >
 
           {/* List Summary Bar + "Mở rộng tất cả / Thu gọn tất cả" Toggle */}
           <div className="flex items-center justify-between gap-2 px-0.5">
@@ -1293,8 +1337,8 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
                         </span>
                       </button>
 
-                      {/* LAYER 3 BODY: Independent High-Contrast Grade Sub-Cards on Crisp Gray Canvas */}
-                      {isExpanded && (
+                      {/* LAYER 3 BODY: Smooth Expand/Collapse Grade Sub-Cards on Crisp Gray Canvas */}
+                      <ExpandCollapse open={isExpanded}>
                         <div>
                           <div className="p-[10px] sm:p-3.5 bg-[#F1F5F9]">
                             <div
@@ -1360,7 +1404,7 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
                             </span>
                           </button>
                         </div>
-                      )}
+                      </ExpandCollapse>
                     </article>
                   );
                 })}
@@ -1380,25 +1424,31 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
               )}
             </>
           )}
+          </SlideTransition>
         </div>
+        )}
+        </SlideTransition>
       )}
 
       {/* Admin-Only Wholesale Inline Quick Edit / Add Quote Modal */}
-      {isAdmin && quickEditTarget && (
-        <WholesaleQuickEditModal
-          mode={quickEditTarget.mode}
-          modelGroup={quickEditTarget.modelGroup}
-          initialPartType={quickEditTarget.initialPartType}
-          initialSupplierId={quickEditTarget.initialSupplierId}
-          initialItemId={quickEditTarget.initialItemId}
-          initialFocusGrade={quickEditTarget.initialFocusGrade}
-          suppliers={suppliers}
-          allItems={items}
-          onSave={handleSaveQuickEdit}
-          onDelete={handleDeleteQuickEdit}
-          onClose={() => setQuickEditTarget(null)}
-        />
-      )}
+      <AnimatePresence>
+        {isAdmin && quickEditTarget && (
+          <WholesaleQuickEditModal
+            key={`${quickEditTarget.mode}-${quickEditTarget.modelGroup.key}-${quickEditTarget.initialItemId ?? 'new'}`}
+            mode={quickEditTarget.mode}
+            modelGroup={quickEditTarget.modelGroup}
+            initialPartType={quickEditTarget.initialPartType}
+            initialSupplierId={quickEditTarget.initialSupplierId}
+            initialItemId={quickEditTarget.initialItemId}
+            initialFocusGrade={quickEditTarget.initialFocusGrade}
+            suppliers={suppliers}
+            allItems={items}
+            onSave={handleSaveQuickEdit}
+            onDelete={handleDeleteQuickEdit}
+            onClose={() => setQuickEditTarget(null)}
+          />
+        )}
+      </AnimatePresence>
     </div>
   );
 };

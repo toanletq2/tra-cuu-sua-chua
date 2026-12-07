@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { motion } from 'motion/react';
 import {
   BatteryCharging,
   Check,
@@ -17,6 +18,7 @@ import {
 } from '../types';
 import { formatFirestoreErrorMessage } from '../lib/firebase';
 import { normalizeText, sanitizeUniformText } from '../lib/parser';
+import { IOS_EASE } from './PageTransition';
 import {
   formatWholesaleEntriesToPriceRaw,
   parseWholesaleGradeFieldInput,
@@ -357,7 +359,10 @@ export const WholesaleQuickEditModal: React.FC<WholesaleQuickEditModalProps> = (
   const isBattery = partType === 'battery';
 
   return (
-    <div
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1, transition: { duration: 0.16 } }}
+      exit={{ opacity: 0, transition: { duration: 0.14 } }}
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/50 backdrop-blur-[2px] p-0 sm:p-4"
       role="dialog"
       aria-modal="true"
@@ -368,7 +373,12 @@ export const WholesaleQuickEditModal: React.FC<WholesaleQuickEditModalProps> = (
         }
       }}
     >
-      <div className="w-full sm:max-w-md bg-white rounded-t-2xl sm:rounded-[14px] border border-slate-200 shadow-xl overflow-hidden max-h-[92vh] flex flex-col">
+      <motion.div
+        initial={{ opacity: 0, y: 24, scale: 0.98 }}
+        animate={{ opacity: 1, y: 0, scale: 1, transition: { duration: 0.22, ease: IOS_EASE } }}
+        exit={{ opacity: 0, y: 18, scale: 0.98, transition: { duration: 0.15, ease: IOS_EASE } }}
+        className="w-full sm:max-w-md bg-white rounded-t-2xl sm:rounded-[14px] border border-slate-200 shadow-xl overflow-hidden max-h-[92vh] flex flex-col will-change-transform"
+      >
         {/* Compact Modal Header: Model Name + Part Type + Supplier Name */}
         <div
           className={`px-4 py-3.5 border-b flex items-start justify-between gap-3 shrink-0 ${
@@ -619,7 +629,7 @@ export const WholesaleQuickEditModal: React.FC<WholesaleQuickEditModalProps> = (
             </div>
           </div>
         </form>
-      </div>
-    </div>
+      </motion.div>
+    </motion.div>
   );
 };

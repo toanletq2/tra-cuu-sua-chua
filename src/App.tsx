@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, MotionConfig } from 'motion/react';
 import {
   getRedirectResult,
   onAuthStateChanged,
@@ -31,6 +32,7 @@ import {
 } from './components/CategoryPriceBlock';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OfflineIndicator, SyncIssueType } from './components/OfflineIndicator';
+import { ExpandCollapse, SlideTransition } from './components/PageTransition';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { QuickEditModal } from './components/QuickEditModal';
 import { WholesaleLookupView } from './components/WholesaleLookupView';
@@ -193,6 +195,7 @@ function PriceLookupApp() {
   );
 
   const handleChangeCategoryViewMode = useCallback((mode: CategoryViewMode) => {
+    setCategoryViewModeDirection(mode === 'grid' ? 1 : -1);
     setCategoryViewMode(mode);
     if (typeof window !== 'undefined') {
       try {
@@ -202,6 +205,14 @@ function PriceLookupApp() {
       }
     }
   }, []);
+
+  // Directional transition states (+1: forward right-to-left, -1: back left-to-right)
+  const [homeModeDirection, setHomeModeDirection] = useState<number>(1);
+  const [retailLayerDirection, setRetailLayerDirection] = useState<number>(1);
+  const [retailCategoryDirection, setRetailCategoryDirection] = useState<number>(1);
+  const [categoryViewModeDirection, setCategoryViewModeDirection] = useState<number>(1);
+  const prevScreenRankRef = useRef<number>(1);
+  const screenDirectionRef = useRef<number>(1);
 
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [copiedCombined, setCopiedCombined] = useState(false);
@@ -303,7 +314,9 @@ function PriceLookupApp() {
         setAdminInitialTab(tab);
       }
       setRouteIsAdmin(toAdmin);
-      window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+      if (window.scrollY > 0) {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
     },
     []
   );
@@ -916,7 +929,31 @@ function PriceLookupApp() {
     [recordSearchHistory, searchQuery]
   );
 
+  const handleSelectCategory = useCallback(
+    (nextCatId: string | null) => {
+      if (!isShowingResults && nextCatId !== null) {
+        setRetailLayerDirection(1);
+        setRetailCategoryDirection(1);
+      } else {
+        const prevIdx =
+          activeCategoryId === null
+            ? -1
+            : activeCategories.findIndex((c) => c.id === activeCategoryId);
+        const nextIdx =
+          nextCatId === null
+            ? -1
+            : activeCategories.findIndex((c) => c.id === nextCatId);
+        setRetailCategoryDirection(nextIdx >= prevIdx ? 1 : -1);
+      }
+      setActiveCategoryId(nextCatId);
+    },
+    [isShowingResults, activeCategoryId, activeCategories]
+  );
+
   const handleQuickPickModel = (model: string) => {
+    if (!isShowingResults) {
+      setRetailLayerDirection(1);
+    }
     setActiveCategoryId(null);
     setSearchQuery(model);
     setDebouncedQuery(model); // Instant display without waiting 150ms
@@ -930,11 +967,14 @@ function PriceLookupApp() {
   };
 
   const handleReturnToLanding = () => {
+    setRetailLayerDirection(-1);
     setSearchQuery('');
     setDebouncedQuery('');
     setActiveCategoryId(null);
     recordedQueryRef.current = '';
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    if (window.scrollY > 0) {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
   };
 
   const handleCopyAllMatches = async () => {
@@ -1056,231 +1096,231 @@ function PriceLookupApp() {
     showToast('Đã xóa dòng giá thành công');
   };
 
-  // --- GLOBAL ACCESS LOCK GATE (BLOCKS BOTH IPHONE & ANDROID UNTIL AUTHENTICATED) ---
-  if (!authReady || checkingAdmin || !accessSettingsLoaded) {
-    return (
-      <div className="min-h-screen bg-[#F1F5F9] flex items-center justify-center p-4">
-        <div className="text-sm font-semibold text-slate-600">
-          Đang kiểm tra phiên đăng nhập...
-        </div>
-      </div>
-    );
+  // Determine active top-level screen & directional iOS push/pop animation
+  const screenKey: 'loading' | 'lock' | 'home' | 'admin' =
+    !authReady || checkingAdmin || !accessSettingsLoaded
+      ? 'loading'
+      : !isUnlocked
+        ? 'lock'
+        : routeIsAdmin && canAdminister
+          ? 'admin'
+          : 'home';
+
+  const screenRankMap: Record<typeof screenKey, number> = {
+    loading: 0,
+    lock: 1,
+    home: 2,
+    admin: 3,
+  };
+  const currentScreenRank = screenRankMap[screenKey];
+  if (currentScreenRank !== prevScreenRankRef.current) {
+    screenDirectionRef.current = currentScreenRank > prevScreenRankRef.current ? 1 : -1;
+    prevScreenRankRef.current = currentScreenRank;
   }
+  const screenDirection = screenDirectionRef.current;
 
-  if (!isUnlocked) {
-    return (
-      <>
-        <AccessLockScreen
-          shopName={activeSettings.shopName}
-          currentUser={user}
-          isAuthorizedAdmin={isAuthorizedAdmin}
-          checkingAdmin={checkingAdmin}
-          noticeMessage={lockNotice}
-          onSubmitPassword={handleSubmitLockPassword}
-        />
-        <OfflineIndicator
-          syncIssue={syncIssue}
-          retrying={retryingSync}
-          onRetrySync={handleRetrySync}
-        />
-        {toastMessage && (
-          <div
-            role="status"
-            aria-live="polite"
-            className="fixed bottom-5 right-4 sm:right-6 z-50 px-4 py-2.5 rounded-xl bg-slate-900 text-white text-sm font-medium shadow-lg whitespace-nowrap max-w-[92vw] truncate"
-          >
-            {toastMessage}
-          </div>
-        )}
-      </>
-    );
-  }
+  const accessRoleLabel = isPrimaryAdmin
+    ? `Admin chính · ${user?.email ?? ''}`
+    : `Admin phụ · ${
+        (sessionValidation.valid ? sessionValidation.subAdmin?.name : undefined) ||
+        (passwordSession?.role === 'sub_admin' ? passwordSession.subAdminName : 'Quản lý')
+      }`;
 
-  // --- ADMIN ROUTE (PRIMARY ADMIN & SUB-ADMIN ONLY) ---
-  if (routeIsAdmin && canAdminister) {
-    const accessRoleLabel = isPrimaryAdmin
-      ? `Admin chính · ${user?.email ?? ''}`
-      : `Admin phụ · ${
-          (sessionValidation.valid ? sessionValidation.subAdmin?.name : undefined) ||
-          (passwordSession?.role === 'sub_admin' ? passwordSession.subAdminName : 'Quản lý')
-        }`;
-
-    return (
-      <>
-        <AdminDashboard
-          isPrimaryAdmin={isPrimaryAdmin}
-          accessRoleLabel={accessRoleLabel}
-          accessSettings={accessSettings}
-          categories={dbCategories}
-          wholesaleSuppliers={wholesaleSuppliers}
-          settings={dbSettings}
-          hasFirestoreData={hasFirestoreData}
-          initialTab={adminInitialTab}
-          onBackHome={() => navigateTo(false)}
-          onSignOut={handleSignOutAll}
-          onNotify={showToast}
-        />
-        <OfflineIndicator
-          syncIssue={syncIssue}
-          retrying={retryingSync}
-          onRetrySync={handleRetrySync}
-        />
-        {toastMessage && (
-          <div
-            role="status"
-            aria-live="polite"
-            className="fixed bottom-5 right-4 sm:right-6 z-50 px-4 py-2.5 rounded-xl bg-slate-900 text-white text-sm font-medium shadow-lg whitespace-nowrap max-w-[92vw] truncate"
-          >
-            {toastMessage}
-          </div>
-        )}
-      </>
-    );
-  }
-
-  // --- PUBLIC PRICE LOOKUP ROUTE (SEARCH-FIRST) ---
   return (
-    <div className="min-h-screen bg-[#F1F5F9] flex flex-col">
-      {/* Compact Sticky Header + Live Search */}
-      <header className="sticky sticky-safe-top z-30 bg-white/95 backdrop-blur-md border-b border-slate-200/90">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6">
-          {/* Single-Row Top Bar */}
-          <div className="h-12 sm:h-14 flex items-center justify-between gap-2">
-            <a
-              href="/"
-              onClick={(e) => {
-                e.preventDefault();
-                setHomeMode('retail');
-                handleReturnToLanding();
-              }}
-              className="text-[17px] sm:text-xl font-bold tracking-tight text-slate-900 truncate min-w-0"
-            >
-              {sanitizeUniformText(activeSettings.shopName)}
-            </a>
-
-            <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
-              {activeSettings.hotline && (
-                <a
-                  href={`tel:${activeSettings.hotline.replace(/\s+/g, '')}`}
-                  className="hidden md:inline-flex items-center gap-1.5 text-sm font-semibold text-slate-600 hover:text-blue-700 transition-colors whitespace-nowrap shrink-0 tabular-nums"
-                >
-                  <Phone className="w-3.5 h-3.5 text-blue-600" />
-                  {activeSettings.hotline}
-                </a>
-              )}
-
-              {/* Prominent IPHONE ⇄ ANDROID Mode Switch Button (Unlocked for all users) */}
-              {(() => {
-                const isWholesaleMode = homeMode === 'wholesale';
-                return (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setHomeMode((prev) =>
-                        prev === 'wholesale' ? 'retail' : 'wholesale'
-                      );
-                      window.scrollTo({ top: 0, behavior: 'smooth' });
-                    }}
-                    aria-pressed={isWholesaleMode}
-                    aria-label={
-                      isWholesaleMode
-                        ? 'Đang ở chế độ ANDROID - Bấm để chuyển sang IPHONE'
-                        : 'Đang ở chế độ IPHONE - Bấm để chuyển sang ANDROID'
-                    }
-                    className={`inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[38px] px-3 sm:px-3.5 rounded-lg text-[15px] sm:text-base font-extrabold tracking-wide uppercase text-white shadow-xs transition-all whitespace-nowrap shrink-0 active:scale-[0.97] ${
-                      isWholesaleMode
-                        ? 'bg-[#059669] hover:bg-[#047857]'
-                        : 'bg-[#1D4ED8] hover:bg-[#1E40AF]'
-                    }`}
-                  >
-                    <span>{isWholesaleMode ? 'ANDROID' : 'IPHONE'}</span>
-                    <ArrowLeftRight
-                      className="w-3.5 h-3.5 sm:w-4 sm:h-4 opacity-90 shrink-0"
-                      aria-hidden="true"
-                    />
-                  </button>
-                );
-              })()}
-
-              {/* Quản trị button: strictly hidden for Nhân viên; shown for Admin phụ & Admin chính */}
-              {canAdminister && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    navigateTo(true, homeMode === 'wholesale' ? 'wholesale' : 'retail')
-                  }
-                  aria-label="Mở trang quản trị"
-                  className="inline-flex items-center gap-1 min-h-[36px] px-2 sm:px-2.5 rounded-lg text-xs sm:text-sm font-semibold text-slate-700 hover:text-blue-700 hover:bg-blue-50/70 transition-colors whitespace-nowrap shrink-0"
-                >
-                  <ShieldCheck className="w-4 h-4 text-blue-600 shrink-0" />
-                  <span>Quản trị</span>
-                </button>
-              )}
-
-              {/* Universal Đăng xuất button for all 3 access tiers */}
-              <button
-                type="button"
-                onClick={handleSignOutAll}
-                aria-label="Đăng xuất tài khoản"
-                className="inline-flex items-center gap-1 min-h-[36px] px-2 rounded-lg text-xs sm:text-sm font-semibold text-slate-600 hover:text-rose-600 hover:bg-rose-50/70 transition-colors whitespace-nowrap shrink-0"
-              >
-                <LogOut className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>Đăng xuất</span>
-              </button>
+    <div className="min-h-screen bg-[#F1F5F9]">
+      <SlideTransition viewKey={screenKey} direction={screenDirection} className="min-h-screen">
+        {screenKey === 'loading' ? (
+          <div className="min-h-screen bg-[#F1F5F9] flex items-center justify-center p-4">
+            <div className="text-sm font-semibold text-slate-600">
+              Đang kiểm tra phiên đăng nhập...
             </div>
           </div>
-
-          {/* Prominent Live Search Bar (shown in Retail mode; Wholesale has its own dedicated search) */}
-          {homeMode !== 'wholesale' && (
-            <form onSubmit={handleSearchSubmit} className="pb-2.5">
-              <div className="relative">
-                <Search
-                  className="w-5 h-5 text-blue-600 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
-                  aria-hidden="true"
-                />
-                <input
-                  ref={searchInputRef}
-                  type="search"
-                  enterKeyHint="search"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Nhập tên máy cần tra giá... VD: 12 pm, 6s, 11 pro"
-                  aria-label="Tìm kiếm giá sửa chữa điện thoại"
-                  className="w-full min-h-[48px] pl-11 pr-11 rounded-xl border border-slate-300 bg-[#F4F6F8]/80 focus:bg-white text-base font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-colors"
-                />
-                {searchQuery && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSearchQuery('');
-                      setDebouncedQuery('');
-                      recordedQueryRef.current = '';
-                      searchInputRef.current?.focus();
-                    }}
-                    aria-label="Xóa từ khóa tìm kiếm"
-                    className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 transition-colors"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                )}
-              </div>
-            </form>
-          )}
-        </div>
-      </header>
-
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 pt-4 pb-10">
-        {homeMode === 'wholesale' ? (
-          <WholesaleLookupView
-            suppliers={wholesaleSuppliers}
-            items={wholesaleItems}
-            loading={loadingWholesale}
-            isAdmin={canAdminister}
+        ) : screenKey === 'lock' ? (
+          <AccessLockScreen
+            shopName={activeSettings.shopName}
+            currentUser={user}
+            isAuthorizedAdmin={isAuthorizedAdmin}
+            checkingAdmin={checkingAdmin}
+            noticeMessage={lockNotice}
+            onSubmitPassword={handleSubmitLockPassword}
+          />
+        ) : screenKey === 'admin' ? (
+          <AdminDashboard
+            isPrimaryAdmin={isPrimaryAdmin}
+            accessRoleLabel={accessRoleLabel}
+            accessSettings={accessSettings}
+            categories={dbCategories}
+            wholesaleSuppliers={wholesaleSuppliers}
+            settings={dbSettings}
+            hasFirestoreData={hasFirestoreData}
+            initialTab={adminInitialTab}
+            onBackHome={() => navigateTo(false)}
+            onSignOut={handleSignOutAll}
             onNotify={showToast}
           />
-        ) : !isShowingResults ? (
-          /* ================= SEARCH-FIRST LANDING VIEW ================= */
-          <div className="space-y-3">
+        ) : (
+          /* --- PUBLIC PRICE LOOKUP ROUTE (SEARCH-FIRST) --- */
+          <div className="min-h-screen bg-[#F1F5F9] flex flex-col">
+            {/* Compact Sticky Header + Live Search */}
+            <header className="sticky sticky-safe-top z-30 bg-white/95 backdrop-blur-md border-b border-slate-200/90">
+              <div className="max-w-7xl mx-auto px-4 sm:px-6">
+                {/* Single-Row Top Bar */}
+                <div className="h-12 sm:h-14 flex items-center justify-between gap-2">
+                  <a
+                    href="/"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      if (homeMode !== 'retail') {
+                        setHomeModeDirection(-1);
+                        setHomeMode('retail');
+                      }
+                      handleReturnToLanding();
+                    }}
+                    className="text-[17px] sm:text-xl font-bold tracking-tight text-slate-900 truncate min-w-0"
+                  >
+                    {sanitizeUniformText(activeSettings.shopName)}
+                  </a>
+
+                  <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+                    {activeSettings.hotline && (
+                      <a
+                        href={`tel:${activeSettings.hotline.replace(/\s+/g, '')}`}
+                        className="hidden md:inline-flex items-center gap-1.5 text-sm font-semibold text-slate-600 hover:text-blue-700 transition-colors whitespace-nowrap shrink-0 tabular-nums"
+                      >
+                        <Phone className="w-3.5 h-3.5 text-blue-600" />
+                        {activeSettings.hotline}
+                      </a>
+                    )}
+
+                    {/* Prominent IPHONE ⇄ ANDROID Mode Switch Button (Unlocked for all users) */}
+                    {(() => {
+                      const isWholesaleMode = homeMode === 'wholesale';
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setHomeModeDirection(isWholesaleMode ? -1 : 1);
+                            setHomeMode(isWholesaleMode ? 'retail' : 'wholesale');
+                            if (window.scrollY > 0) {
+                              window.scrollTo({ top: 0, behavior: 'smooth' });
+                            }
+                          }}
+                          aria-pressed={isWholesaleMode}
+                          aria-label={
+                            isWholesaleMode
+                              ? 'Đang ở chế độ ANDROID - Bấm để chuyển sang IPHONE'
+                              : 'Đang ở chế độ IPHONE - Bấm để chuyển sang ANDROID'
+                          }
+                          className={`inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[38px] px-3 sm:px-3.5 rounded-lg text-[15px] sm:text-base font-extrabold tracking-wide uppercase text-white shadow-xs transition-all whitespace-nowrap shrink-0 active:scale-[0.97] ${
+                            isWholesaleMode
+                              ? 'bg-[#059669] hover:bg-[#047857]'
+                              : 'bg-[#1D4ED8] hover:bg-[#1E40AF]'
+                          }`}
+                        >
+                          <span>{isWholesaleMode ? 'ANDROID' : 'IPHONE'}</span>
+                          <ArrowLeftRight
+                            className="w-3.5 h-3.5 sm:w-4 sm:h-4 opacity-90 shrink-0"
+                            aria-hidden="true"
+                          />
+                        </button>
+                      );
+                    })()}
+
+                    {/* Quản trị button: strictly hidden for Nhân viên; shown for Admin phụ & Admin chính */}
+                    {canAdminister && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          navigateTo(true, homeMode === 'wholesale' ? 'wholesale' : 'retail')
+                        }
+                        aria-label="Mở trang quản trị"
+                        className="inline-flex items-center gap-1 min-h-[36px] px-2 sm:px-2.5 rounded-lg text-xs sm:text-sm font-semibold text-slate-700 hover:text-blue-700 hover:bg-blue-50/70 transition-colors whitespace-nowrap shrink-0"
+                      >
+                        <ShieldCheck className="w-4 h-4 text-blue-600 shrink-0" />
+                        <span>Quản trị</span>
+                      </button>
+                    )}
+
+                    {/* Universal Đăng xuất button for all 3 access tiers */}
+                    <button
+                      type="button"
+                      onClick={handleSignOutAll}
+                      aria-label="Đăng xuất tài khoản"
+                      className="inline-flex items-center gap-1 min-h-[36px] px-2 rounded-lg text-xs sm:text-sm font-semibold text-slate-600 hover:text-rose-600 hover:bg-rose-50/70 transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <LogOut className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>Đăng xuất</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Prominent Live Search Bar (smoothly collapses when switching to Wholesale mode) */}
+                <ExpandCollapse open={homeMode !== 'wholesale'}>
+                  <form onSubmit={handleSearchSubmit} className="pb-2.5">
+                    <div className="relative">
+                      <Search
+                        className="w-5 h-5 text-blue-600 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                        aria-hidden="true"
+                      />
+                      <input
+                        ref={searchInputRef}
+                        type="search"
+                        enterKeyHint="search"
+                        value={searchQuery}
+                        onChange={(e) => {
+                          if (!isShowingResults && e.target.value.trim()) {
+                            setRetailLayerDirection(1);
+                          } else if (isShowingResults && !e.target.value.trim() && activeCategoryId === null) {
+                            setRetailLayerDirection(-1);
+                          }
+                          setSearchQuery(e.target.value);
+                        }}
+                        placeholder="Nhập tên máy cần tra giá... VD: 12 pm, 6s, 11 pro"
+                        aria-label="Tìm kiếm giá sửa chữa điện thoại"
+                        className="w-full min-h-[48px] pl-11 pr-11 rounded-xl border border-slate-300 bg-[#F4F6F8]/80 focus:bg-white text-base font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 transition-colors"
+                      />
+                      {searchQuery && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (activeCategoryId === null) {
+                              setRetailLayerDirection(-1);
+                            }
+                            setSearchQuery('');
+                            setDebouncedQuery('');
+                            recordedQueryRef.current = '';
+                            searchInputRef.current?.focus();
+                          }}
+                          aria-label="Xóa từ khóa tìm kiếm"
+                          className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 transition-colors"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                  </form>
+                </ExpandCollapse>
+              </div>
+            </header>
+
+            <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 pt-4 pb-10">
+              <SlideTransition viewKey={homeMode} direction={homeModeDirection}>
+                {homeMode === 'wholesale' ? (
+                  <WholesaleLookupView
+                    suppliers={wholesaleSuppliers}
+                    items={wholesaleItems}
+                    loading={loadingWholesale}
+                    isAdmin={canAdminister}
+                    onNotify={showToast}
+                  />
+                ) : (
+                  <SlideTransition
+                    viewKey={isShowingResults ? 'retail-results' : 'retail-landing'}
+                    direction={retailLayerDirection}
+                  >
+                    {!isShowingResults ? (
+                      /* ================= SEARCH-FIRST LANDING VIEW ================= */
+                      <div className="space-y-3">
             {/* Ultra-Compact Single-Row Horizontal Recent Searches (shown only when search input is empty) */}
             {!searchQuery.trim() && recentSearches.length > 0 && (
               <section
@@ -1358,6 +1398,10 @@ function PriceLookupApp() {
                 </div>
               </div>
 
+              <SlideTransition
+                viewKey={loadingCatalog ? `skeleton-${categoryViewMode}` : categoryViewMode}
+                direction={categoryViewModeDirection}
+              >
               {loadingCatalog ? (
                 categoryViewMode === 'list' ? (
                   <div className="bg-white rounded-xl border border-slate-200/85 divide-y divide-slate-100 overflow-hidden shadow-xs">
@@ -1400,7 +1444,7 @@ function PriceLookupApp() {
                       <button
                         key={cat.id}
                         type="button"
-                        onClick={() => setActiveCategoryId(cat.id)}
+                        onClick={() => handleSelectCategory(cat.id)}
                         className="group w-full min-h-[62px] px-3.5 sm:px-4 py-3 text-left flex items-center justify-between gap-3 hover:bg-blue-50/40 active:bg-blue-50/70 transition-colors"
                       >
                         <div className="flex items-center gap-3.5 min-w-0 flex-1">
@@ -1440,7 +1484,7 @@ function PriceLookupApp() {
                       <button
                         key={cat.id}
                         type="button"
-                        onClick={() => setActiveCategoryId(cat.id)}
+                        onClick={() => handleSelectCategory(cat.id)}
                         className={`group bg-white rounded-[12px] border border-slate-200/85 border-l-4 ${theme.borderLeft} p-4 text-left hover:border-blue-300 hover:shadow-sm active:scale-[0.98] transition-all flex flex-col justify-between min-h-[120px] shadow-[0_1px_2px_rgba(15,23,42,0.04)]`}
                       >
                         <div className="flex items-center justify-between gap-2 w-full">
@@ -1466,6 +1510,7 @@ function PriceLookupApp() {
                   })}
                 </div>
               )}
+              </SlideTransition>
             </section>
           </div>
         ) : (
@@ -1488,7 +1533,7 @@ function PriceLookupApp() {
               {isSearching && (
                 <button
                   type="button"
-                  onClick={() => setActiveCategoryId(null)}
+                  onClick={() => handleSelectCategory(null)}
                   className={`inline-flex items-center gap-1.5 min-h-[40px] px-3.5 rounded-xl text-sm font-semibold transition-colors whitespace-nowrap shrink-0 active:scale-[0.98] ${
                     activeCategoryId === null
                       ? 'bg-blue-600 text-white shadow-xs'
@@ -1521,7 +1566,7 @@ function PriceLookupApp() {
                   <button
                     key={cat.id}
                     type="button"
-                    onClick={() => setActiveCategoryId(cat.id)}
+                    onClick={() => handleSelectCategory(cat.id)}
                     className={`inline-flex items-center gap-1.5 min-h-[40px] px-3.5 rounded-xl text-sm font-semibold transition-colors whitespace-nowrap shrink-0 active:scale-[0.98] ${
                       isActive
                         ? `${theme.tabActiveBg} ${theme.tabActiveText} shadow-xs`
@@ -1546,6 +1591,15 @@ function PriceLookupApp() {
                 );
               })}
             </nav>
+
+            <SlideTransition
+              viewKey={
+                isSearching
+                  ? `search-${activeCategoryId ?? 'all'}`
+                  : `cat-${activeCategoryId ?? 'none'}`
+              }
+              direction={retailCategoryDirection}
+            >
 
             {/* Results Summary / Unified Single-Model Header & Quick Combined Quote Copy */}
             <div className="flex flex-wrap items-center justify-between gap-2 py-2 mb-1.5">
@@ -1702,9 +1756,13 @@ function PriceLookupApp() {
                 )}
               </>
             )}
+            </SlideTransition>
           </div>
-        )}
-      </main>
+                    )}
+                  </SlideTransition>
+                )}
+              </SlideTransition>
+            </main>
 
       {/* Clean Footer with Latest Price Update Timestamp, Store Info & App Version */}
       <footer className="bg-white border-t border-slate-200/90 mt-auto">
@@ -1752,17 +1810,23 @@ function PriceLookupApp() {
           )}
         </div>
       </footer>
+          </div>
+        )}
+      </SlideTransition>
 
-      {/* Admin Inline Quick Edit Modal */}
-      {canAdminister && editingTarget && (
-        <QuickEditModal
-          item={editingTarget.item}
-          category={editingTarget.category}
-          onSave={handleQuickSave}
-          onDelete={handleQuickDelete}
-          onClose={() => setEditingTarget(null)}
-        />
-      )}
+      {/* Admin Inline Quick Edit Modal (smooth iOS backdrop + sheet animation) */}
+      <AnimatePresence>
+        {canAdminister && editingTarget && (
+          <QuickEditModal
+            key={editingTarget.item.id}
+            item={editingTarget.item}
+            category={editingTarget.category}
+            onSave={handleQuickSave}
+            onDelete={handleQuickDelete}
+            onClose={() => setEditingTarget(null)}
+          />
+        )}
+      </AnimatePresence>
 
       {/* Copy / Update Feedback Toast */}
       {toastMessage && (
@@ -1787,8 +1851,10 @@ function PriceLookupApp() {
 export default function App() {
   return (
     <ErrorBoundary>
-      <div className="pwa-status-bar" aria-hidden="true" />
-      <PriceLookupApp />
+      <MotionConfig reducedMotion="user">
+        <div className="pwa-status-bar" aria-hidden="true" />
+        <PriceLookupApp />
+      </MotionConfig>
     </ErrorBoundary>
   );
 }
