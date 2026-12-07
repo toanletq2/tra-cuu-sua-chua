@@ -5,22 +5,22 @@ export const IOS_EASE = [0.22, 1, 0.36, 1] as const;
 
 const slideVariants = {
   enter: (direction: number) => ({
-    x: direction >= 0 ? 34 : -34,
+    x: direction >= 0 ? '26%' : '-26%',
     opacity: 0,
   }),
   center: {
     x: 0,
     opacity: 1,
     transition: {
-      duration: 0.21,
+      duration: 0.36,
       ease: IOS_EASE,
     },
   },
   exit: (direction: number) => ({
-    x: direction >= 0 ? -24 : 24,
+    x: direction >= 0 ? '-18%' : '18%',
     opacity: 0,
     transition: {
-      duration: 0.16,
+      duration: 0.28,
       ease: IOS_EASE,
     },
   }),
@@ -87,12 +87,12 @@ export const ExpandCollapse: React.FC<ExpandCollapseProps> = ({
           animate={{
             height: 'auto',
             opacity: 1,
-            transition: { duration: 0.2, ease: IOS_EASE },
+            transition: { duration: 0.3, ease: IOS_EASE },
           }}
           exit={{
             height: 0,
             opacity: 0,
-            transition: { duration: 0.15, ease: IOS_EASE },
+            transition: { duration: 0.24, ease: IOS_EASE },
           }}
           className={`overflow-hidden ${className}`}
         >

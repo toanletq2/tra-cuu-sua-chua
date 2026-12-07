@@ -361,8 +361,8 @@ export const WholesaleQuickEditModal: React.FC<WholesaleQuickEditModalProps> = (
   return (
     <motion.div
       initial={{ opacity: 0 }}
-      animate={{ opacity: 1, transition: { duration: 0.16 } }}
-      exit={{ opacity: 0, transition: { duration: 0.14 } }}
+      animate={{ opacity: 1, transition: { duration: 0.24 } }}
+      exit={{ opacity: 0, transition: { duration: 0.2 } }}
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-900/50 backdrop-blur-[2px] p-0 sm:p-4"
       role="dialog"
       aria-modal="true"
@@ -374,9 +374,9 @@ export const WholesaleQuickEditModal: React.FC<WholesaleQuickEditModalProps> = (
       }}
     >
       <motion.div
-        initial={{ opacity: 0, y: 24, scale: 0.98 }}
-        animate={{ opacity: 1, y: 0, scale: 1, transition: { duration: 0.22, ease: IOS_EASE } }}
-        exit={{ opacity: 0, y: 18, scale: 0.98, transition: { duration: 0.15, ease: IOS_EASE } }}
+        initial={{ opacity: 0, y: 42, scale: 0.97 }}
+        animate={{ opacity: 1, y: 0, scale: 1, transition: { duration: 0.32, ease: IOS_EASE } }}
+        exit={{ opacity: 0, y: 32, scale: 0.97, transition: { duration: 0.24, ease: IOS_EASE } }}
         className="w-full sm:max-w-md bg-white rounded-t-2xl sm:rounded-[14px] border border-slate-200 shadow-xl overflow-hidden max-h-[92vh] flex flex-col will-change-transform"
       >
         {/* Compact Modal Header: Model Name + Part Type + Supplier Name */}
