@@ -480,14 +480,14 @@ Dòng iPhone 12 Series:
               </div>
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  Ghi chú cuối báo giá Zalo
+                  Địa chỉ cửa hàng / Ghi chú cuối trang &amp; Zalo
                 </label>
                 <input
                   type="text"
                   maxLength={VALIDATION_LIMITS.ZALO_FOOTER_MAX}
                   value={zaloFooterInput}
                   onChange={(e) => setZaloFooterInput(e.target.value)}
-                  placeholder="VD: Bảo hành 6 tháng · Lấy liền"
+                  placeholder="VD: 123 Nguyễn Trãi, Q.1 · Bảo hành uy tín"
                   className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
                 />
               </div>

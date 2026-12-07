@@ -16,11 +16,13 @@ import {
   LayoutGrid,
   List,
   LogOut,
+  MapPin,
   Phone,
   Search,
   ShieldCheck,
   X,
 } from 'lucide-react';
+import packageJson from '../package.json';
 import { AccessLockScreen } from './components/AccessLockScreen';
 import { AdminDashboard } from './components/AdminDashboard';
 import {
@@ -97,6 +99,7 @@ const SEARCH_PAGE_SIZE = 30;
 const DEBOUNCE_MS = 150;
 const HISTORY_IDLE_SAVE_MS = 1500;
 const CATEGORY_VIEW_MODE_KEY = 'pricecheck_category_view_mode_v1';
+const APP_VERSION_LABEL = `Ver ${packageJson.version.replace(/\.0$/, '')}`;
 
 type CategoryViewMode = 'list' | 'grid';
 
@@ -1703,33 +1706,50 @@ function PriceLookupApp() {
         )}
       </main>
 
-      {/* Clean Footer with Latest Price Update Timestamp */}
+      {/* Clean Footer with Latest Price Update Timestamp, Store Info & App Version */}
       <footer className="bg-white border-t border-slate-200/90 mt-auto">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-slate-500">
-          <div className="flex items-center gap-1.5">
-            <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0" aria-hidden="true" />
-            <span>
-              Cập nhật bảng giá gần nhất:{' '}
-              <strong className="text-slate-700 tabular-nums">
-                {formatVietnameseDateTime(latestUpdatedAt)}
-              </strong>
-            </span>
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-4 flex flex-col gap-2 text-xs text-slate-500">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0" aria-hidden="true" />
+              <span>
+                Cập nhật bảng giá gần nhất:{' '}
+                <strong className="text-slate-700 tabular-nums">
+                  {formatVietnameseDateTime(latestUpdatedAt)}
+                </strong>
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span className="font-semibold text-slate-800">
+                {sanitizeUniformText(activeSettings.shopName)}
+              </span>
+              {activeSettings.hotline && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <a
+                    href={`tel:${activeSettings.hotline.replace(/\s+/g, '')}`}
+                    className="inline-flex items-center gap-1 font-medium text-slate-600 hover:text-blue-700 tabular-nums transition-colors"
+                  >
+                    <Phone className="w-3 h-3 text-slate-400 shrink-0" aria-hidden="true" />
+                    <span>{activeSettings.hotline}</span>
+                  </a>
+                </>
+              )}
+              <span className="text-[11px] font-bold text-blue-700 bg-blue-50 border border-blue-200/80 px-1.5 py-0.5 rounded">
+                {APP_VERSION_LABEL}
+              </span>
+              <PWAInstallButton variant="footer" />
+            </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="font-semibold text-slate-700">
-              {sanitizeUniformText(activeSettings.shopName)}
-            </span>
-            <span className="text-[11px] font-semibold text-slate-500 bg-slate-100 border border-slate-200/80 px-1.5 py-0.5 rounded">
-              Ver 1.0
-            </span>
-            {activeSettings.hotline && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="tabular-nums">{activeSettings.hotline}</span>
-              </>
-            )}
-            <PWAInstallButton variant="footer" />
-          </div>
+
+          {activeSettings.zaloFooter && activeSettings.zaloFooter.trim() && (
+            <div className="flex items-start gap-1.5 text-slate-500 pt-1 border-t border-slate-100">
+              <MapPin className="w-3.5 h-3.5 text-slate-400 mt-0.5 shrink-0" aria-hidden="true" />
+              <span className="leading-relaxed">
+                {sanitizeUniformText(activeSettings.zaloFooter)}
+              </span>
+            </div>
+          )}
         </div>
       </footer>
 
