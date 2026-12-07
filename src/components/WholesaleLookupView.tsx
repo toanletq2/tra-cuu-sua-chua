@@ -21,6 +21,7 @@ import {
   Zap,
 } from 'lucide-react';
 import {
+  ScreenGrade,
   WHOLESALE_BRANDS,
   WholesaleBrand,
   WholesaleGrade,
@@ -219,42 +220,74 @@ const BRAND_VISUAL_MAP: Record<WholesaleBrand, BrandVisualConfig> = {
 
 interface GradeSubCardVisual {
   title: string;
+  shortBadge: string;
   headerBg: string;
+  softBg: string;
+  softBorder: string;
   isBattery: boolean;
 }
 
 const GRADE_SUBCARD_VISUAL: Record<WholesaleGrade, GradeSubCardVisual> = {
   lcd: {
     title: 'MÀN LCD / INCELL / QX',
+    shortBadge: 'QX / LCD',
     headerBg: 'bg-[#2563EB]',
+    softBg: 'bg-blue-50/40',
+    softBorder: 'border-blue-200/80',
     isBattery: false,
   },
   oled: {
     title: 'MÀN IC / OLED',
+    shortBadge: 'IC / OLED',
     headerBg: 'bg-[#D97706]',
+    softBg: 'bg-amber-50/40',
+    softBorder: 'border-amber-200/80',
     isBattery: false,
   },
   zin: {
     title: 'MÀN ZIN',
+    shortBadge: 'Màn Zin',
     headerBg: 'bg-[#7C3AED]',
+    softBg: 'bg-violet-50/40',
+    softBorder: 'border-violet-200/80',
     isBattery: false,
   },
   other: {
     title: 'MÀN KHÁC',
+    shortBadge: 'Khác',
     headerBg: 'bg-[#475569]',
+    softBg: 'bg-slate-50',
+    softBorder: 'border-slate-200',
     isBattery: false,
   },
   bat_std: {
     title: 'PIN CHUẨN / THƯỜNG',
+    shortBadge: 'Pin Chuẩn',
     headerBg: 'bg-[#16A34A]',
+    softBg: 'bg-emerald-50/40',
+    softBorder: 'border-emerald-200/80',
     isBattery: true,
   },
   bat_dlc: {
     title: 'PIN DLC / LOẠI TỐT',
+    shortBadge: 'Pin DLC',
     headerBg: 'bg-[#0D9488]',
+    softBg: 'bg-teal-50/40',
+    softBorder: 'border-teal-200/80',
     isBattery: true,
   },
 };
+
+const QUICK_GRADE_FILTERS: Array<{
+  value: 'all' | ScreenGrade;
+  label: string;
+  activeClass: string;
+}> = [
+  { value: 'all', label: 'Tất cả', activeClass: 'bg-slate-900 text-white border-slate-900' },
+  { value: 'lcd', label: 'QX / LCD', activeClass: 'bg-[#2563EB] text-white border-[#2563EB]' },
+  { value: 'oled', label: 'IC / OLED', activeClass: 'bg-[#D97706] text-white border-[#D97706]' },
+  { value: 'zin', label: 'Màn Zin', activeClass: 'bg-[#7C3AED] text-white border-[#7C3AED]' },
+];
 
 function formatCompactQuoteDate(date: Date | null | undefined): {
   text: string;
@@ -283,6 +316,7 @@ interface WholesalePartDetailBlockProps {
   isAdmin: boolean;
   canViewWholesaleCost: boolean;
   canViewSupplierName: boolean;
+  gradeFilter: 'all' | ScreenGrade;
   supplierAliasMap: Map<string, string>;
   copiedRowKey: string | null;
   onCopyQuote: (
@@ -296,168 +330,260 @@ interface WholesalePartDetailBlockProps {
   ) => void;
 }
 
+/**
+ * Compact 1-Line-Per-Grade Accordion Summary (Method 1):
+ * - Default collapsed state shows ONLY 1 crisp line per screen grade (QX/LCD, IC/OLED, Màn Zin)
+ *   featuring the cheapest supplier + customer price (+ cost price when permitted) + quick Copy.
+ * - Tapping any grade row smoothly expands all competing suppliers for that grade (cheapest first)
+ *   with full metadata (grade subtype, shipping notes, freshness date, quick edit).
+ */
 const WholesalePartDetailBlock: React.FC<WholesalePartDetailBlockProps> = ({
   card,
   isAdmin,
   canViewWholesaleCost,
   canViewSupplierName,
+  gradeFilter,
   supplierAliasMap,
   copiedRowKey,
   onCopyQuote,
   onQuickEditQuote,
 }) => {
+  const [expandedGrades, setExpandedGrades] = useState<Set<WholesaleGrade>>(() => new Set());
+
   const nonEmptySections = useMemo(
-    () => card.gradeSections.filter((section) => section.quotes.length > 0),
-    [card.gradeSections]
+    () =>
+      card.gradeSections.filter((section) => {
+        if (section.quotes.length === 0) return false;
+        if (gradeFilter !== 'all' && section.grade !== gradeFilter) return false;
+        return true;
+      }),
+    [card.gradeSections, gradeFilter]
   );
+
+  const toggleGrade = (grade: WholesaleGrade) => {
+    setExpandedGrades((prev) => {
+      const next = new Set(prev);
+      if (next.has(grade)) next.delete(grade);
+      else next.add(grade);
+      return next;
+    });
+  };
 
   if (nonEmptySections.length === 0) return null;
 
   return (
-    <div className="min-w-0 space-y-3">
+    <div className="min-w-0 divide-y divide-slate-200/80 bg-white rounded-xl border border-slate-200/85 overflow-hidden">
       {nonEmptySections.map((section) => {
         const visual = GRADE_SUBCARD_VISUAL[section.grade] || GRADE_SUBCARD_VISUAL.other;
         const sortedQuotes = [...section.quotes].sort((a, b) => {
           if (a.amount !== b.amount) return a.amount - b.amount;
           return a.supplierName.localeCompare(b.supplierName, 'vi');
         });
-        const distinctSupplierCount = new Set(sortedQuotes.map((q) => q.supplierId)).size;
-        const lowestCostText = sortedQuotes[0]?.displayPrice ?? '';
-        const lowestCustomerText = sortedQuotes[0]
-          ? calculateCustomerPriceFromWholesale(sortedQuotes[0].amount).displayPrice
-          : '';
-        const headerBadgeText = canViewWholesaleCost
-          ? `${distinctSupplierCount} NCC · Từ ${lowestCostText}`
-          : `${distinctSupplierCount} NCC · Từ ${lowestCustomerText}`;
+        const bestQuote = sortedQuotes[0];
+        if (!bestQuote) return null;
+
+        const isGradeExpanded = expandedGrades.has(section.grade);
+        const extraQuotesCount = Math.max(0, sortedQuotes.length - 1);
+        const bestCustomerPrice = calculateCustomerPriceFromWholesale(bestQuote.amount);
+        const bestSupplierName = canViewSupplierName
+          ? sanitizeUniformText(bestQuote.supplierName)
+          : (supplierAliasMap.get(bestQuote.supplierId) ?? 'NCC 1');
+        const summaryRowKey = `${card.key}-${section.grade}-best`;
+        const isBestCopied = copiedRowKey === summaryRowKey;
 
         return (
-          <section
-            key={section.grade}
-            aria-label={visual.title}
-            className="min-w-0 bg-white rounded-xl border border-slate-200/80 overflow-hidden shadow-sm"
-          >
-            {/* High-Contrast Solid-Color Grade Header (synced with IPHONE style) */}
-            <div
-              className={`rounded-t-xl px-3.5 py-2 ${visual.headerBg} flex items-center justify-between gap-2`}
-            >
-              <div className="flex items-center gap-1.5 min-w-0">
-                {visual.isBattery ? (
-                  <BatteryCharging
-                    className="w-4 h-4 shrink-0 text-white"
-                    aria-hidden="true"
-                  />
-                ) : (
-                  <Smartphone
-                    className="w-4 h-4 shrink-0 text-white"
-                    aria-hidden="true"
-                  />
-                )}
-                <h3 className="text-sm sm:text-[15px] font-bold uppercase text-white truncate">
-                  {visual.title}
-                </h3>
-              </div>
-
-              <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-white/20 text-white text-[13px] font-semibold tabular-nums whitespace-nowrap shrink-0">
-                {headerBadgeText}
-              </span>
-            </div>
-
-            {/* Pure White Card Body with Supplier Rows */}
-            <div className="bg-white divide-y divide-gray-100">
-              {sortedQuotes.map((quote, qIdx) => {
-                const rowKey = `${card.key}-${section.grade}-${quote.supplierId}-${qIdx}`;
-                const dateInfo = formatCompactQuoteDate(quote.supplierUpdatedAt);
-                const isCopied = copiedRowKey === rowKey;
-                const isFirstCheapest = qIdx === 0 && quote.amount > 0;
-                const customerPrice = calculateCustomerPriceFromWholesale(quote.amount);
-                const displaySupplierName = canViewSupplierName
-                  ? sanitizeUniformText(quote.supplierName)
-                  : (supplierAliasMap.get(quote.supplierId) ?? `NCC ${qIdx + 1}`);
-                const secondaryMetaText = [
-                  quote.label ? sanitizeUniformText(quote.label) : '',
-                  canViewSupplierName && quote.supplierNote
-                    ? sanitizeUniformText(quote.supplierNote)
-                    : '',
-                  dateInfo.text,
-                ]
-                  .filter(Boolean)
-                  .join(' · ');
-
-                return (
-                  <div
-                    key={rowKey}
-                    className="px-3.5 py-2.5 bg-white hover:bg-slate-50/50 transition-colors flex items-center justify-between gap-2.5"
+          <section key={section.grade} aria-label={visual.title} className="min-w-0">
+            {/* Compact 1-Line Grade Summary Row (Cheapest Supplier First) */}
+            <div className="px-3 sm:px-3.5 py-2.5 flex items-center justify-between gap-2 hover:bg-slate-50/70 transition-colors">
+              <button
+                type="button"
+                aria-expanded={isGradeExpanded}
+                onClick={() => toggleGrade(section.grade)}
+                className="flex-1 min-w-0 flex items-center justify-between gap-2 text-left focus-visible:outline-none"
+              >
+                {/* Left: Colored Grade Pill + Cheapest Supplier Name + "+N" count */}
+                <div className="min-w-0 flex-1 flex items-center gap-2">
+                  <span
+                    className={`inline-flex items-center justify-center min-w-[74px] sm:min-w-[82px] px-2 py-1 rounded-lg ${visual.headerBg} text-white text-[11px] sm:text-xs font-extrabold tracking-tight uppercase whitespace-nowrap shrink-0 shadow-2xs`}
                   >
-                    {/* Left: Supplier Name (or masked NCC 1/2...) + "Rẻ nhất" + Secondary Metadata */}
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="text-[16px] font-bold text-[#0F172A] truncate">
-                          {displaySupplierName}
-                        </span>
-                        {isFirstCheapest && (
-                          <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-[#16A34A] text-white text-[11px] font-bold whitespace-nowrap shrink-0">
-                            Rẻ nhất
-                          </span>
-                        )}
-                      </div>
+                    {visual.shortBadge}
+                  </span>
 
-                      {secondaryMetaText && (
-                        <div className="text-[13px] text-gray-500 truncate mt-0.5">
-                          {secondaryMetaText}
-                        </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="text-[14px] sm:text-[15px] font-bold text-[#0F172A] truncate">
+                        {bestSupplierName}
+                      </span>
+                      {extraQuotesCount > 0 && (
+                        <span className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-slate-100 border border-slate-200/80 text-slate-600 text-[11px] font-bold tabular-nums whitespace-nowrap shrink-0">
+                          +{extraQuotesCount}
+                        </span>
                       )}
                     </div>
-
-                    {/* Right: Customer Price Badge (+ Cost Price when permitted) & Actions */}
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <div className="flex flex-col items-end">
-                        <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-[#EFF6FF] border border-[#BFDBFE] text-[15px] sm:text-[16px] font-bold text-[#1D4ED8] tabular-nums whitespace-nowrap">
-                          Khách: {customerPrice.displayPrice}
-                        </span>
-
-                        {canViewWholesaleCost && (
-                          <span className="text-[13px] font-semibold text-gray-600 tabular-nums whitespace-nowrap mt-0.5 pr-0.5">
-                            Vốn: {quote.displayPrice}
-                          </span>
-                        )}
+                    {bestQuote.label && (
+                      <div className="text-[11px] sm:text-xs text-slate-500 truncate leading-tight mt-0.5">
+                        {sanitizeUniformText(bestQuote.label)}
                       </div>
+                    )}
+                  </div>
+                </div>
 
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => onCopyQuote(card, quote, rowKey)}
-                          aria-label={`Copy giá báo khách ${customerPrice.displayPrice}`}
-                          title={`Copy báo giá khách (${customerPrice.displayPrice})`}
-                          className={`min-h-[30px] min-w-[30px] w-7.5 h-7.5 flex items-center justify-center rounded-lg border transition-colors active:scale-[0.95] ${
-                            isCopied
-                              ? 'bg-emerald-600 border-emerald-600 text-white'
-                              : 'bg-white border-blue-200/90 text-[#1D4ED8] hover:bg-[#EFF6FF] hover:border-blue-300'
-                          }`}
-                        >
-                          {isCopied ? (
-                            <Check className="w-3.5 h-3.5" />
-                          ) : (
-                            <Copy className="w-3.5 h-3.5" />
+                {/* Middle-Right: Cheapest Customer Price (+ Cost Price if allowed) */}
+                <div className="flex flex-col items-end shrink-0">
+                  <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-[#EFF6FF] border border-[#BFDBFE] text-[15px] sm:text-[16px] font-extrabold text-[#1D4ED8] tabular-nums whitespace-nowrap">
+                    {bestCustomerPrice.displayPrice}
+                  </span>
+                  {canViewWholesaleCost && (
+                    <span className="text-[11px] sm:text-xs font-semibold text-slate-500 tabular-nums whitespace-nowrap mt-0.5 pr-0.5">
+                      Vốn: {bestQuote.displayPrice}
+                    </span>
+                  )}
+                </div>
+              </button>
+
+              {/* Right Quick Actions: Copy Cheapest Quote + Expand Chevron */}
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onCopyQuote(card, bestQuote, summaryRowKey)}
+                  aria-label={`Copy giá báo khách ${bestCustomerPrice.displayPrice}`}
+                  title={`Copy báo giá khách (${bestCustomerPrice.displayPrice})`}
+                  className={`min-h-[32px] min-w-[32px] w-8 h-8 flex items-center justify-center rounded-lg border transition-colors active:scale-[0.95] ${
+                    isBestCopied
+                      ? 'bg-emerald-600 border-emerald-600 text-white'
+                      : 'bg-white border-blue-200/90 text-[#1D4ED8] hover:bg-[#EFF6FF]'
+                  }`}
+                >
+                  {isBestCopied ? (
+                    <Check className="w-3.5 h-3.5" />
+                  ) : (
+                    <Copy className="w-3.5 h-3.5" />
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  aria-expanded={isGradeExpanded}
+                  aria-label={
+                    isGradeExpanded
+                      ? `Thu gọn danh sách NCC ${visual.shortBadge}`
+                      : `Xem tất cả ${sortedQuotes.length} báo giá ${visual.shortBadge}`
+                  }
+                  onClick={() => toggleGrade(section.grade)}
+                  className={`min-h-[32px] min-w-[32px] w-8 h-8 flex items-center justify-center rounded-lg border transition-all ${
+                    isGradeExpanded
+                      ? 'bg-slate-800 border-slate-800 text-white'
+                      : 'bg-slate-50 border-slate-200 text-slate-500 hover:text-slate-800 hover:bg-slate-100'
+                  }`}
+                >
+                  <ChevronDown
+                    className={`w-4 h-4 transition-transform duration-200 ${
+                      isGradeExpanded ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+              </div>
+            </div>
+
+            {/* Expanded Competing Suppliers Breakdown (Cheapest -> Most Expensive) */}
+            <ExpandCollapse open={isGradeExpanded}>
+              <div className="bg-[#F8FAFC] border-t border-slate-200/80 px-3 sm:px-3.5 py-2 space-y-1.5">
+                <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wide text-slate-500 px-0.5">
+                  <span>So sánh {sortedQuotes.length} báo giá · {visual.shortBadge}</span>
+                  <span>Rẻ nhất → Cao hơn</span>
+                </div>
+
+                <div className="bg-white rounded-lg border border-slate-200/85 divide-y divide-slate-100 overflow-hidden">
+                  {sortedQuotes.map((quote, qIdx) => {
+                    const rowKey = `${card.key}-${section.grade}-${quote.supplierId}-${qIdx}`;
+                    const dateInfo = formatCompactQuoteDate(quote.supplierUpdatedAt);
+                    const isCopied = copiedRowKey === rowKey;
+                    const isFirstCheapest = qIdx === 0 && quote.amount > 0;
+                    const customerPrice = calculateCustomerPriceFromWholesale(quote.amount);
+                    const displaySupplierName = canViewSupplierName
+                      ? sanitizeUniformText(quote.supplierName)
+                      : (supplierAliasMap.get(quote.supplierId) ?? `NCC ${qIdx + 1}`);
+                    const secondaryMetaText = [
+                      quote.label ? sanitizeUniformText(quote.label) : '',
+                      canViewSupplierName && quote.supplierNote
+                        ? sanitizeUniformText(quote.supplierNote)
+                        : '',
+                      dateInfo.text,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ');
+
+                    return (
+                      <div
+                        key={rowKey}
+                        className="px-3 py-2 flex items-center justify-between gap-2 hover:bg-slate-50/70 transition-colors"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="text-sm font-bold text-[#0F172A] truncate">
+                              {displaySupplierName}
+                            </span>
+                            {isFirstCheapest && (
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-[#16A34A] text-white text-[10px] font-bold whitespace-nowrap shrink-0">
+                                Rẻ nhất
+                              </span>
+                            )}
+                          </div>
+                          {secondaryMetaText && (
+                            <div className="text-[12px] text-slate-500 truncate mt-0.5">
+                              {secondaryMetaText}
+                            </div>
                           )}
-                        </button>
+                        </div>
 
-                        {isAdmin && (
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <div className="flex flex-col items-end">
+                            <span className="text-sm font-extrabold text-[#1D4ED8] tabular-nums whitespace-nowrap">
+                              Khách: {customerPrice.displayPrice}
+                            </span>
+                            {canViewWholesaleCost && (
+                              <span className="text-[11px] font-semibold text-slate-500 tabular-nums whitespace-nowrap">
+                                Vốn: {quote.displayPrice}
+                              </span>
+                            )}
+                          </div>
+
                           <button
                             type="button"
-                            onClick={() => onQuickEditQuote(card, quote)}
-                            aria-label={`Sửa nhanh giá ${displaySupplierName}`}
-                            title={`Sửa nhanh giá ${displaySupplierName}`}
-                            className="min-h-[30px] min-w-[30px] w-7.5 h-7.5 flex items-center justify-center rounded-lg border border-slate-200/90 bg-white text-slate-500 hover:text-blue-700 hover:border-blue-300 hover:bg-blue-50/50 transition-colors active:scale-[0.95]"
+                            onClick={() => onCopyQuote(card, quote, rowKey)}
+                            aria-label={`Copy giá báo khách ${customerPrice.displayPrice}`}
+                            title={`Copy báo giá khách (${customerPrice.displayPrice})`}
+                            className={`min-h-[30px] min-w-[30px] w-7.5 h-7.5 flex items-center justify-center rounded-lg border transition-colors active:scale-[0.95] ${
+                              isCopied
+                                ? 'bg-emerald-600 border-emerald-600 text-white'
+                                : 'bg-white border-blue-200/90 text-[#1D4ED8] hover:bg-[#EFF6FF]'
+                            }`}
                           >
-                            <Pencil className="w-3.5 h-3.5" />
+                            {isCopied ? (
+                              <Check className="w-3.5 h-3.5" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5" />
+                            )}
                           </button>
-                        )}
+
+                          {isAdmin && (
+                            <button
+                              type="button"
+                              onClick={() => onQuickEditQuote(card, quote)}
+                              aria-label={`Sửa nhanh giá ${displaySupplierName}`}
+                              title={`Sửa nhanh giá ${displaySupplierName}`}
+                              className="min-h-[30px] min-w-[30px] w-7.5 h-7.5 flex items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 hover:text-blue-700 hover:border-blue-300 hover:bg-blue-50/50 transition-colors active:scale-[0.95]"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </ExpandCollapse>
           </section>
         );
       })}
@@ -497,6 +623,7 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const activePartType: WholesalePartType = 'screen';
   const [selectedBrand, setSelectedBrand] = useState<WholesaleBrand | null>(null);
+  const [selectedGradeFilter, setSelectedGradeFilter] = useState<'all' | ScreenGrade>('all');
   const [visibleLimit, setVisibleLimit] = useState<number>(PAGE_SIZE);
   const [expandedKeys, setExpandedKeys] = useState<Set<string>>(() => new Set());
   const [copiedRowKey, setCopiedRowKey] = useState<string | null>(null);
@@ -605,50 +732,58 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
     return counts;
   }, [isSearching, searchModelGroupsAllBrands]);
 
-  // Final unified model list displayed in Layer 2 / Layer 3
+  // Final unified model list displayed in Layer 2 / Layer 3 (filtered by Brand & Quick Screen Grade Pill)
   const displayedModels = useMemo<WholesaleModelAccordionGroup[]>(() => {
     if (!isShowingResults) return [];
-    if (isSearching) {
-      if (!selectedBrand) return searchModelGroupsAllBrands;
-      return searchModelGroupsAllBrands.filter(
-        (group) => group.brand === selectedBrand || group.brands.includes(selectedBrand)
-      );
-    }
-    return allModelGroupsForPartType.filter(
-      (group) => group.brand === selectedBrand || group.brands.includes(selectedBrand!)
+    const baseList = isSearching
+      ? !selectedBrand
+        ? searchModelGroupsAllBrands
+        : searchModelGroupsAllBrands.filter(
+            (group) => group.brand === selectedBrand || group.brands.includes(selectedBrand)
+          )
+      : allModelGroupsForPartType.filter(
+          (group) => group.brand === selectedBrand || group.brands.includes(selectedBrand!)
+        );
+
+    if (selectedGradeFilter === 'all') return baseList;
+    return baseList.filter((group) =>
+      Boolean(
+        group.screenCard?.gradeSections.some(
+          (sec) => sec.grade === selectedGradeFilter && sec.quotes.length > 0
+        )
+      )
     );
   }, [
     isShowingResults,
     isSearching,
     selectedBrand,
+    selectedGradeFilter,
     searchModelGroupsAllBrands,
     allModelGroupsForPartType,
   ]);
 
   // Smart auto-expand behavior:
-  // - Browsing by Brand (Layer 2): ALWAYS collapsed by default.
-  // - Searching with 1-2 matching models: auto-expand immediately so prices show with 0 extra clicks.
-  // - Searching with 3+ matching models: collapsed by default so user picks the right model cleanly.
+  // Because each grade is now a compact 1-line summary row, up to 4 matching models fit cleanly on screen!
   useEffect(() => {
     const matchBucket =
       displayedModels.length === 0
         ? 'empty'
-        : displayedModels.length <= 2
+        : displayedModels.length <= 4
           ? `few:${displayedModels.map((m) => m.key).join(',')}`
           : 'many';
-    const signature = `${debouncedQuery.trim().toLowerCase()}||${selectedBrand ?? 'ALL'}||${activePartType}||${matchBucket}`;
+    const signature = `${debouncedQuery.trim().toLowerCase()}||${selectedBrand ?? 'ALL'}||${selectedGradeFilter}||${activePartType}||${matchBucket}`;
 
     if (lastAutoExpandSignatureRef.current === signature) {
       return;
     }
     lastAutoExpandSignatureRef.current = signature;
 
-    if (isSearching && displayedModels.length > 0 && displayedModels.length <= 2) {
+    if (isSearching && displayedModels.length > 0 && displayedModels.length <= 4) {
       setExpandedKeys(new Set(displayedModels.map((m) => m.key)));
     } else {
       setExpandedKeys(new Set());
     }
-  }, [debouncedQuery, selectedBrand, activePartType, isSearching, displayedModels]);
+  }, [debouncedQuery, selectedBrand, selectedGradeFilter, activePartType, isSearching, displayedModels]);
 
   const visibleModels = useMemo(
     () => displayedModels.slice(0, visibleLimit),
@@ -970,7 +1105,7 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
               enterKeyHint="search"
               value={searchQuery}
               onChange={(e) => handleSearchChange(e.target.value)}
-              placeholder="Tìm mã máy so giá màn hình..."
+              placeholder="Tìm mã máy so giá màn hình... VD: a51, note 11"
               aria-label="Tìm kiếm giá sỉ màn hình"
               className="w-full min-h-[48px] pl-11 pr-11 rounded-xl border border-slate-300 bg-[#F4F6F8]/80 focus:bg-white text-base font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 transition-colors"
             />
@@ -986,6 +1121,32 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
             )}
           </div>
         </form>
+
+        {/* Quick Screen-Grade Filter Pills right under the search bar */}
+        <div
+          role="group"
+          aria-label="Lọc nhanh loại màn hình"
+          className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-0.5"
+        >
+          {QUICK_GRADE_FILTERS.map((opt) => {
+            const active = selectedGradeFilter === opt.value;
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                aria-pressed={active}
+                onClick={() => setSelectedGradeFilter(opt.value)}
+                className={`min-h-[34px] px-3 rounded-lg border text-xs font-bold transition-all whitespace-nowrap shrink-0 active:scale-[0.97] ${
+                  active
+                    ? `${opt.activeClass} shadow-2xs`
+                    : 'bg-slate-50 border-slate-200 text-slate-600 hover:border-slate-300 hover:text-slate-900'
+                }`}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
       </section>
 
       {/* Ultra-Compact Single-Row Horizontal Recent Wholesale Searches (Hidden until >= 1 lookup, shown only when search input is empty) */}
@@ -1261,6 +1422,15 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
                 <strong>note 11</strong>, <strong>c11</strong>.
               </p>
               <div className="mt-4 flex items-center justify-center gap-2 flex-wrap">
+                {selectedGradeFilter !== 'all' && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedGradeFilter('all')}
+                    className="min-h-[40px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
+                  >
+                    Xem tất cả loại màn
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={handleReturnToBrandGrid}
@@ -1361,78 +1531,61 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
                         </span>
                       </button>
 
-                      {/* LAYER 3 BODY: Smooth Expand/Collapse Grade Sub-Cards on Crisp Gray Canvas */}
+                      {/* LAYER 3 BODY: Compact 1-Line Grade Summary Accordions */}
                       <ExpandCollapse open={isExpanded}>
-                        <div>
-                          <div className="p-[10px] sm:p-3.5 bg-[#F1F5F9]">
-                            <div
-                              className={
-                                hasBothParts
-                                  ? 'grid grid-cols-1 lg:grid-cols-2 gap-4 items-start'
-                                  : 'grid grid-cols-1 gap-4'
-                              }
-                            >
-                              {group.screenCard && (
-                                <WholesalePartDetailBlock
-                                  card={group.screenCard}
-                                  isAdmin={isAdmin}
-                                  canViewWholesaleCost={canViewWholesaleCost}
-                                  canViewSupplierName={canViewSupplierName}
-                                  supplierAliasMap={supplierAliasMap}
-                                  copiedRowKey={copiedRowKey}
-                                  onCopyQuote={handleCopyQuote}
-                                  onQuickEditQuote={(card, quote) =>
-                                    handleOpenQuickEditQuote(group, card, quote)
-                                  }
-                                />
-                              )}
-                              {group.batteryCard && (
-                                <WholesalePartDetailBlock
-                                  card={group.batteryCard}
-                                  isAdmin={isAdmin}
-                                  canViewWholesaleCost={canViewWholesaleCost}
-                                  canViewSupplierName={canViewSupplierName}
-                                  supplierAliasMap={supplierAliasMap}
-                                  copiedRowKey={copiedRowKey}
-                                  onCopyQuote={handleCopyQuote}
-                                  onQuickEditQuote={(card, quote) =>
-                                    handleOpenQuickEditQuote(group, card, quote)
-                                  }
-                                />
-                              )}
-                            </div>
-
-                            {/* Admin Quick Action: "+ Thêm báo giá từ NCC khác" */}
-                            {isAdmin && suppliers.length > 0 && (
-                              <div className="mt-3 pt-2.5 border-t border-slate-200/70 flex items-center justify-between gap-2">
-                                <span className="text-[11px] text-slate-500 hidden sm:inline">
-                                  Bấm icon bút để sửa nhanh từng NCC hoặc bổ sung đại lý mới
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() => handleOpenAddQuote(group)}
-                                  className="inline-flex items-center gap-1 min-h-[34px] px-2.5 rounded-lg text-xs font-bold text-emerald-700 hover:text-emerald-800 hover:bg-emerald-50 transition-colors whitespace-nowrap ml-auto"
-                                >
-                                  <Plus className="w-3.5 h-3.5 shrink-0" />
-                                  <span>Thêm báo giá từ NCC khác</span>
-                                </button>
-                              </div>
+                        <div className="p-2.5 sm:p-3 bg-[#F1F5F9]/85 space-y-2">
+                          <div
+                            className={
+                              hasBothParts
+                                ? 'grid grid-cols-1 lg:grid-cols-2 gap-2.5 items-start'
+                                : 'grid grid-cols-1 gap-2.5'
+                            }
+                          >
+                            {group.screenCard && (
+                              <WholesalePartDetailBlock
+                                card={group.screenCard}
+                                isAdmin={isAdmin}
+                                canViewWholesaleCost={canViewWholesaleCost}
+                                canViewSupplierName={canViewSupplierName}
+                                gradeFilter={selectedGradeFilter}
+                                supplierAliasMap={supplierAliasMap}
+                                copiedRowKey={copiedRowKey}
+                                onCopyQuote={handleCopyQuote}
+                                onQuickEditQuote={(card, quote) =>
+                                  handleOpenQuickEditQuote(group, card, quote)
+                                }
+                              />
+                            )}
+                            {group.batteryCard && (
+                              <WholesalePartDetailBlock
+                                card={group.batteryCard}
+                                isAdmin={isAdmin}
+                                canViewWholesaleCost={canViewWholesaleCost}
+                                canViewSupplierName={canViewSupplierName}
+                                gradeFilter="all"
+                                supplierAliasMap={supplierAliasMap}
+                                copiedRowKey={copiedRowKey}
+                                onCopyQuote={handleCopyQuote}
+                                onQuickEditQuote={(card, quote) =>
+                                  handleOpenQuickEditQuote(group, card, quote)
+                                }
+                              />
                             )}
                           </div>
 
-                          {/* Full-Width Bottom Collapse Bar for Long Mobile Lists */}
-                          <button
-                            type="button"
-                            onClick={() => handleToggleModel(group.key)}
-                            className="w-full min-h-[42px] px-4 py-2.5 bg-[#F8FAFC] hover:bg-slate-100 border-t border-slate-200/80 text-xs font-semibold text-slate-500 hover:text-slate-800 flex items-center justify-center gap-1.5 transition-colors active:bg-slate-200/60"
-                          >
-                            <span aria-hidden="true" className="text-[10px] leading-none">
-                              ▲
-                            </span>
-                            <span className="truncate">
-                              Thu gọn bảng giá {cleanModelTitle}
-                            </span>
-                          </button>
+                          {/* Compact Admin Quick Action */}
+                          {isAdmin && suppliers.length > 0 && (
+                            <div className="flex justify-end">
+                              <button
+                                type="button"
+                                onClick={() => handleOpenAddQuote(group)}
+                                className="inline-flex items-center gap-1 min-h-[30px] px-2.5 rounded-lg text-xs font-bold text-emerald-700 hover:text-emerald-800 hover:bg-emerald-50 transition-colors whitespace-nowrap"
+                              >
+                                <Plus className="w-3.5 h-3.5 shrink-0" />
+                                <span>Thêm báo giá NCC</span>
+                              </button>
+                            </div>
+                          )}
                         </div>
                       </ExpandCollapse>
                     </article>
