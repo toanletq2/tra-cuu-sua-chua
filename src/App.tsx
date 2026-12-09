@@ -1,4 +1,12 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  Suspense,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import {
   getRedirectResult,
@@ -27,7 +35,6 @@ import {
 } from 'lucide-react';
 import packageJson from '../package.json';
 import { AccessLockScreen } from './components/AccessLockScreen';
-import { AdminDashboard } from './components/AdminDashboard';
 import {
   CategoryPriceBlock,
   CompactSearchResultCard,
@@ -38,6 +45,13 @@ import { IOS_EASE, SlideTransition } from './components/PageTransition';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { QuickEditModal } from './components/QuickEditModal';
 import { WholesaleLookupView } from './components/WholesaleLookupView';
+
+// Code-split heavy Admin bundle so lookup screens load & parse much faster on mobile
+const loadAdminDashboardModule = () =>
+  import('./components/AdminDashboard').then((m) => ({
+    default: m.AdminDashboard,
+  }));
+const AdminDashboard = React.lazy(loadAdminDashboardModule);
 import {
   clearStoredPasswordSession,
   computeSubAdminKey,
@@ -56,14 +70,19 @@ import {
   CATALOG_CACHE_KEY,
   clearAdminUidCache,
   clearRecentSearches,
+  derivePriceItemsFromCategories,
+  deriveWholesaleItemsFromSuppliers,
   isCacheVersionFresh,
   loadAccessSettingsCache,
   loadCatalogCache,
+  loadPrimaryAdminHint,
   loadRecentSearches,
   loadWholesaleCache,
   saveCatalogCache,
+  savePrimaryAdminHint,
   saveRecentSearchTerm,
   saveWholesaleCache,
+  subscribeCacheSync,
   updateCachedStoreSettings,
   WHOLESALE_CACHE_KEY,
 } from './lib/cache';
@@ -80,6 +99,7 @@ import {
 import {
   checkIsAdminUser,
   fetchRetailCatalogOnce,
+  fetchStoreSettingsFromServer,
   quickDeletePriceItem,
   quickUpdatePriceItem,
   subscribeStoreSettings,
@@ -87,8 +107,13 @@ import {
 import {
   cleanRetailModelDisplay,
   formatCombinedZaloQuote,
+  normalizePricePortion,
+  parseRawPriceTable,
   sanitizeUniformText,
   searchPriceItems,
+  splitPriceTiers,
+  syncRawTextOnItemDelete,
+  syncRawTextOnItemUpdate,
 } from './lib/parser';
 import { fetchWholesaleCatalogOnce } from './lib/wholesaleService';
 import {
@@ -98,13 +123,15 @@ import {
   StaffPermissions,
   StoredPasswordSession,
   StoreSettings,
+  VALIDATION_LIMITS,
   WholesaleItem,
   WholesaleSupplier,
 } from './types';
 
 const SEARCH_PAGE_SIZE = 30;
-const DEBOUNCE_MS = 150;
 const HISTORY_IDLE_SAVE_MS = 1500;
+const IDLE_LISTENER_PAUSE_MS = 3 * 60 * 1000; // Pause background listeners after 3 min hidden to save battery
+const BG_WAKE_CHECK_MS = 15 * 1000; // Lightweight 1-doc server beacon check after >15s in mobile background
 const CATEGORY_VIEW_MODE_KEY = 'pricecheck_category_view_mode_v1';
 const APP_HEADER_TITLE = 'TQ2 - Tra cứu giá';
 const APP_VERSION_LABEL = `Ver ${packageJson.version.replace(/\.0$/, '')}`;
@@ -149,10 +176,16 @@ function PriceLookupApp() {
   const [isAuthorizedAdmin, setIsAuthorizedAdmin] = useState(false);
   const [checkingAdmin, setCheckingAdmin] = useState(false);
 
-  // Zero-read startup: synchronously hydrate access config, retail & wholesale caches from localStorage
+  // Zero-read startup: synchronously hydrate access config, primary-admin hint & retail cache.
+  // Wholesale cache is hydrated lazily on idle or immediately when switching to Android / Admin!
   const initialAccessCache = useMemo(() => loadAccessSettingsCache(), []);
+  const initialPrimaryAdminHint = useMemo(() => loadPrimaryAdminHint(), []);
   const initialCache = useMemo(() => loadCatalogCache(), []);
-  const initialWholesaleCache = useMemo(() => loadWholesaleCache(), []);
+  const initialWholesaleCache = useMemo(
+    () => (routeIsAdmin ? loadWholesaleCache() : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
 
   // 3-Tier Access Control state (Firestore access_settings/config + localStorage cache & password session)
   const [accessSettings, setAccessSettings] = useState<AccessSettingsConfig>(
@@ -187,13 +220,18 @@ function PriceLookupApp() {
   const [syncIssue, setSyncIssue] = useState<SyncIssueType>(null);
   const [syncAttemptKey, setSyncAttemptKey] = useState<number>(0);
   const [retryingSync, setRetryingSync] = useState<boolean>(false);
+  // Smart idle pause: keeps realtime instant while active, sleeps listeners if app is hidden >3 min
+  const [listenersActive, setListenersActive] = useState<boolean>(true);
+  const listenersActiveRef = useRef<boolean>(true);
+  listenersActiveRef.current = listenersActive;
+  const hiddenSinceRef = useRef<number | null>(null);
 
   // Search-First state: activeCategoryId === null & empty query shows landing grid/list (not full list)
   const [categoryViewMode, setCategoryViewMode] = useState<CategoryViewMode>(() =>
     loadCategoryViewMode()
   );
   const [searchQuery, setSearchQuery] = useState('');
-  const [debouncedQuery, setDebouncedQuery] = useState('');
+  const debouncedQuery = useDeferredValue(searchQuery);
   const [activeCategoryId, setActiveCategoryId] = useState<string | null>(null);
   const [visibleLimit, setVisibleLimit] = useState<number>(SEARCH_PAGE_SIZE);
   const [recentSearches, setRecentSearches] = useState<string[]>(() =>
@@ -254,6 +292,7 @@ function PriceLookupApp() {
   const [loadingWholesale, setLoadingWholesale] = useState<boolean>(
     () => !(initialWholesaleCache && initialWholesaleCache.suppliers.length > 0)
   );
+  const wholesaleCacheHydratedRef = useRef<boolean>(Boolean(initialWholesaleCache));
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -262,8 +301,16 @@ function PriceLookupApp() {
   // Version refs track which settings/store.updatedAt timestamp each cache was synced against
   const dbSettingsRef = useRef<StoreSettings | null>(dbSettings);
   dbSettingsRef.current = dbSettings;
+  const dbCategoriesRef = useRef<Category[]>(dbCategories);
+  dbCategoriesRef.current = dbCategories;
+  const dbItemsRef = useRef<PriceItem[]>(dbItems);
+  dbItemsRef.current = dbItems;
   const dbCategoriesCountRef = useRef<number>(dbCategories.length);
   dbCategoriesCountRef.current = dbCategories.length;
+  const wholesaleSuppliersRef = useRef<WholesaleSupplier[]>(wholesaleSuppliers);
+  wholesaleSuppliersRef.current = wholesaleSuppliers;
+  const wholesaleItemsRef = useRef<WholesaleItem[]>(wholesaleItems);
+  wholesaleItemsRef.current = wholesaleItems;
   const wholesaleSuppliersCountRef = useRef<number>(wholesaleSuppliers.length);
   wholesaleSuppliersCountRef.current = wholesaleSuppliers.length;
   const retailSyncedVersionRef = useRef<number | null>(
@@ -274,6 +321,151 @@ function PriceLookupApp() {
     initialWholesaleCache?.syncedVersionMs ?? null
   );
   const wholesaleFetchedNullOnceRef = useRef<boolean>(false);
+  // Suppress redundant getDocsFromServer echo on the SAME browser tab that just applied an optimistic write
+  const pendingOwnWriteUntilRef = useRef<number>(0);
+
+  // Lazy-hydrate wholesale cache from localStorage on demand or browser idle (0ms startup cost on iPhone tab)
+  const ensureWholesaleCacheHydrated = useCallback(() => {
+    if (wholesaleCacheHydratedRef.current) return;
+    wholesaleCacheHydratedRef.current = true;
+    const cached = loadWholesaleCache();
+    if (cached && cached.suppliers.length > 0) {
+      if (wholesaleSuppliersRef.current.length === 0) {
+        setWholesaleSuppliers(cached.suppliers);
+        setWholesaleItems(cached.items);
+        wholesaleSyncedVersionRef.current = cached.syncedVersionMs;
+        setLoadingWholesale(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (wholesaleCacheHydratedRef.current) return;
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof win.requestIdleCallback === 'function') {
+      const id = win.requestIdleCallback(() => ensureWholesaleCacheHydrated(), {
+        timeout: 1200,
+      });
+      return () => win.cancelIdleCallback?.(id);
+    }
+    const timer = window.setTimeout(() => ensureWholesaleCacheHydrated(), 450);
+    return () => window.clearTimeout(timer);
+  }, [ensureWholesaleCacheHydrated]);
+
+  // 0ms Optimistic Mutation Helpers (instant UI + localStorage + BroadcastChannel sync)
+  const applyOptimisticRetailCategories = useCallback(
+    (updater: (prev: Category[]) => Category[]) => {
+      const prevCategories = dbCategoriesRef.current;
+      const prevItems = dbItemsRef.current;
+      const prevSettings = dbSettingsRef.current;
+      const prevSyncedVersionMs = retailSyncedVersionRef.current;
+
+      const nextCategories = updater(prevCategories);
+      const nextItems = derivePriceItemsFromCategories(nextCategories);
+      const now = new Date();
+      const nextVersionMs = now.getTime();
+      const nextSettings: StoreSettings = {
+        ...(prevSettings ?? DEFAULT_STORE_SETTINGS),
+        updatedAt: now,
+      };
+
+      pendingOwnWriteUntilRef.current = Date.now() + 8000;
+      retailSyncedVersionRef.current = nextVersionMs;
+      setDbCategories(nextCategories);
+      setDbItems(nextItems);
+      setDbSettings(nextSettings);
+      setLoadingCatalog(false);
+      saveCatalogCache({
+        settings: nextSettings,
+        categories: nextCategories,
+        items: nextItems,
+        syncedVersionMs: nextVersionMs,
+      });
+
+      return {
+        rollback: () => {
+          pendingOwnWriteUntilRef.current = 0;
+          retailSyncedVersionRef.current = prevSyncedVersionMs;
+          setDbCategories(prevCategories);
+          setDbItems(prevItems);
+          setDbSettings(prevSettings);
+          saveCatalogCache({
+            settings: prevSettings,
+            categories: prevCategories,
+            items: prevItems,
+            syncedVersionMs: prevSyncedVersionMs,
+          });
+        },
+      };
+    },
+    []
+  );
+
+  const applyOptimisticWholesaleSuppliers = useCallback(
+    (updater: (prev: WholesaleSupplier[]) => WholesaleSupplier[]) => {
+      ensureWholesaleCacheHydrated();
+      const prevSuppliers = wholesaleSuppliersRef.current;
+      const prevItems = wholesaleItemsRef.current;
+      const prevSettings = dbSettingsRef.current;
+      const prevSyncedVersionMs = wholesaleSyncedVersionRef.current;
+
+      const nextSuppliers = updater(prevSuppliers);
+      const nextItems = deriveWholesaleItemsFromSuppliers(nextSuppliers);
+      const now = new Date();
+      const nextVersionMs = now.getTime();
+      const nextSettings: StoreSettings = {
+        ...(prevSettings ?? DEFAULT_STORE_SETTINGS),
+        updatedAt: now,
+      };
+
+      pendingOwnWriteUntilRef.current = Date.now() + 8000;
+      wholesaleSyncedVersionRef.current = nextVersionMs;
+      setWholesaleSuppliers(nextSuppliers);
+      setWholesaleItems(nextItems);
+      setDbSettings(nextSettings);
+      setLoadingWholesale(false);
+      saveWholesaleCache({
+        suppliers: nextSuppliers,
+        items: nextItems,
+        syncedVersionMs: nextVersionMs,
+      });
+      updateCachedStoreSettings(nextSettings);
+
+      return {
+        rollback: () => {
+          pendingOwnWriteUntilRef.current = 0;
+          wholesaleSyncedVersionRef.current = prevSyncedVersionMs;
+          setWholesaleSuppliers(prevSuppliers);
+          setWholesaleItems(prevItems);
+          setDbSettings(prevSettings);
+          saveWholesaleCache({
+            suppliers: prevSuppliers,
+            items: prevItems,
+            syncedVersionMs: prevSyncedVersionMs,
+          });
+        },
+      };
+    },
+    [ensureWholesaleCacheHydrated]
+  );
+
+  const applyOptimisticStoreSettings = useCallback(
+    (patch: Partial<StoreSettings>) => {
+      const now = new Date();
+      const nextSettings: StoreSettings = {
+        ...(dbSettingsRef.current ?? DEFAULT_STORE_SETTINGS),
+        ...patch,
+        updatedAt: patch.updatedAt ?? now,
+      };
+      pendingOwnWriteUntilRef.current = Date.now() + 8000;
+      setDbSettings(nextSettings);
+      updateCachedStoreSettings(nextSettings);
+    },
+    []
+  );
 
   const handleRetrySync = useCallback(() => {
     setRetryingSync(true);
@@ -290,18 +482,6 @@ function PriceLookupApp() {
       setToastMessage(null);
     }, 2400);
   }, []);
-
-  // Debounce typing by 150ms to prevent mobile frame drops while typing rapidly
-  useEffect(() => {
-    if (!searchQuery.trim()) {
-      setDebouncedQuery('');
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      setDebouncedQuery(searchQuery);
-    }, DEBOUNCE_MS);
-    return () => window.clearTimeout(timer);
-  }, [searchQuery]);
 
   // Reset pagination limit whenever query or category changes
   useEffect(() => {
@@ -329,8 +509,11 @@ function PriceLookupApp() {
       } catch {
         window.location.hash = toAdmin ? '#admin' : '';
       }
-      if (toAdmin && tab) {
-        setAdminInitialTab(tab);
+      if (toAdmin) {
+        ensureWholesaleCacheHydrated();
+        if (tab) {
+          setAdminInitialTab(tab);
+        }
       }
       setRouteIsAdmin(toAdmin);
       if (window.scrollY > 0) {
@@ -351,6 +534,7 @@ function PriceLookupApp() {
       if (!nextUser) {
         setIsAuthorizedAdmin(false);
         setCheckingAdmin(false);
+        savePrimaryAdminHint(null);
         return;
       }
       setCheckingAdmin(true);
@@ -361,6 +545,7 @@ function PriceLookupApp() {
           nextUser.emailVerified
         );
         setIsAuthorizedAdmin(ok);
+        savePrimaryAdminHint(ok ? nextUser.email ?? 'admin' : null);
       } catch {
         setIsAuthorizedAdmin(false);
       } finally {
@@ -370,9 +555,12 @@ function PriceLookupApp() {
     return () => unsubscribe();
   }, []);
 
-  // Keep ONLY 2 lightweight live listeners: settings/store (version beacon) & access_settings/config (instant revocation).
-  // Both gracefully fall back to localStorage cache if Firestore quota is exhausted or device is offline.
+  // Keep ONLY 2 lightweight live listeners while app is active:
+  // settings/store (version beacon) & access_settings/config (instant revocation).
+  // Automatically sleeps after 3 min hidden and wakes instantly on return!
   useEffect(() => {
+    if (!listenersActive) return;
+
     const unsubSettings = subscribeStoreSettings(
       (s, meta) => {
         const fromCache = Boolean(meta?.fromCache);
@@ -380,6 +568,33 @@ function PriceLookupApp() {
         const currentMs = dbSettingsRef.current?.updatedAt
           ? dbSettingsRef.current.updatedAt.getTime()
           : null;
+
+        // If this exact browser tab just committed an optimistic write, advance synced version refs
+        // to the authoritative server timestamp without triggering a redundant getDocsFromServer echo!
+        if (
+          !fromCache &&
+          incomingMs !== null &&
+          Date.now() < pendingOwnWriteUntilRef.current
+        ) {
+          pendingOwnWriteUntilRef.current = 0;
+          if (dbCategoriesRef.current.length > 0) {
+            retailSyncedVersionRef.current = incomingMs;
+            saveCatalogCache({
+              settings: s,
+              categories: dbCategoriesRef.current,
+              items: dbItemsRef.current,
+              syncedVersionMs: incomingMs,
+            });
+          }
+          if (wholesaleSuppliersRef.current.length > 0) {
+            wholesaleSyncedVersionRef.current = incomingMs;
+            saveWholesaleCache({
+              suppliers: wholesaleSuppliersRef.current,
+              items: wholesaleItemsRef.current,
+              syncedVersionMs: incomingMs,
+            });
+          }
+        }
 
         // Avoid downgrading a newer localStorage cache with an older IndexedDB snapshot
         if (
@@ -438,7 +653,74 @@ function PriceLookupApp() {
       unsubSettings();
       unsubAccess();
     };
-  }, [syncAttemptKey]);
+  }, [syncAttemptKey, listenersActive]);
+
+  // Smart visibility/idle controller:
+  // - Sleeps listeners after 3 min in background to save battery & sockets
+  // - Wakes listeners immediately on return, or pings 1-doc server beacon after >15s background (iOS PWA / TQ2 Hub resilience)
+  useEffect(() => {
+    let pauseTimer: number | null = null;
+
+    const checkBeaconOnWake = () => {
+      if (syncIssue === 'quota') return;
+      fetchStoreSettingsFromServer()
+        .then((fresh) => {
+          if (!fresh) return;
+          setDbSettings(fresh);
+          updateCachedStoreSettings(fresh);
+          setStoreSettingsLoaded(true);
+          setStoreSettingsFromServer(true);
+          setSyncIssue(null);
+        })
+        .catch(() => {
+          // Ignore silent wake-check failures; active onSnapshot handles steady state
+        });
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        hiddenSinceRef.current = Date.now();
+        if (pauseTimer) window.clearTimeout(pauseTimer);
+        pauseTimer = window.setTimeout(() => {
+          setListenersActive(false);
+        }, IDLE_LISTENER_PAUSE_MS);
+        return;
+      }
+
+      if (pauseTimer) {
+        window.clearTimeout(pauseTimer);
+        pauseTimer = null;
+      }
+      const hiddenDuration = hiddenSinceRef.current
+        ? Date.now() - hiddenSinceRef.current
+        : 0;
+      hiddenSinceRef.current = null;
+
+      if (!listenersActiveRef.current) {
+        setListenersActive(true);
+      } else if (hiddenDuration >= BG_WAKE_CHECK_MS) {
+        checkBeaconOnWake();
+      }
+    };
+
+    const handlePageShow = (e: PageTransitionEvent) => {
+      if (e.persisted) {
+        if (!listenersActiveRef.current) {
+          setListenersActive(true);
+        } else {
+          checkBeaconOnWake();
+        }
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('pageshow', handlePageShow);
+    return () => {
+      if (pauseTimer) window.clearTimeout(pauseTimer);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('pageshow', handlePageShow);
+    };
+  }, [syncIssue]);
 
   // Safety timeout on first-ever visit so slow/offline networks never trap the user on the loading screen
   useEffect(() => {
@@ -452,6 +734,9 @@ function PriceLookupApp() {
   // Auto-reconnect listeners when transitioning from offline back to online (never spams while quota-exhausted)
   useEffect(() => {
     const handleOnline = () => {
+      if (!listenersActiveRef.current) {
+        setListenersActive(true);
+      }
       if (syncIssue === 'offline') {
         setSyncAttemptKey((prev) => prev + 1);
       }
@@ -460,27 +745,30 @@ function PriceLookupApp() {
     return () => window.removeEventListener('online', handleOnline);
   }, [syncIssue]);
 
-  // Zero-read cross-tab cache sync when another tab on the same device refreshes catalog or access settings
+  // Zero-read cross-tab cache sync (BroadcastChannel + storage event) in 0ms
   useEffect(() => {
-    const handleStorage = (e: StorageEvent) => {
-      if (e.key === CATALOG_CACHE_KEY) {
+    const syncFromStorageTopic = (topic: 'retail' | 'wholesale' | 'access' | 'settings') => {
+      if (topic === 'retail' || topic === 'settings') {
         const latest = loadCatalogCache();
         if (latest) {
           if (latest.settings) setDbSettings(latest.settings);
-          setDbCategories(latest.categories);
-          setDbItems(latest.items);
-          retailSyncedVersionRef.current = latest.syncedVersionMs;
-          setLoadingCatalog(false);
+          if (topic === 'retail') {
+            setDbCategories(latest.categories);
+            setDbItems(latest.items);
+            retailSyncedVersionRef.current = latest.syncedVersionMs;
+            setLoadingCatalog(false);
+          }
         }
-      } else if (e.key === WHOLESALE_CACHE_KEY) {
+      } else if (topic === 'wholesale') {
         const latest = loadWholesaleCache();
         if (latest) {
+          wholesaleCacheHydratedRef.current = true;
           setWholesaleSuppliers(latest.suppliers);
           setWholesaleItems(latest.items);
           wholesaleSyncedVersionRef.current = latest.syncedVersionMs;
           setLoadingWholesale(false);
         }
-      } else if (e.key === ACCESS_CONFIG_CACHE_KEY) {
+      } else if (topic === 'access') {
         const latest = loadAccessSettingsCache();
         if (latest) {
           setAccessSettings(latest);
@@ -488,11 +776,28 @@ function PriceLookupApp() {
         }
       }
     };
+
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key === CATALOG_CACHE_KEY) {
+        syncFromStorageTopic('retail');
+      } else if (e.key === WHOLESALE_CACHE_KEY) {
+        syncFromStorageTopic('wholesale');
+      } else if (e.key === ACCESS_CONFIG_CACHE_KEY) {
+        syncFromStorageTopic('access');
+      }
+    };
+
     window.addEventListener('storage', handleStorage);
-    return () => window.removeEventListener('storage', handleStorage);
+    const unsubBroadcast = subscribeCacheSync(syncFromStorageTopic);
+    return () => {
+      window.removeEventListener('storage', handleStorage);
+      unsubBroadcast();
+    };
   }, []);
 
-  const isPrimaryAdmin = Boolean(user && isAuthorizedAdmin);
+  const isOptimisticPrimaryAdmin =
+    (!authReady || checkingAdmin) && Boolean(initialPrimaryAdminHint);
+  const isPrimaryAdmin = Boolean(user && isAuthorizedAdmin) || isOptimisticPrimaryAdmin;
 
   const sessionValidation = useMemo(
     () => validateStoredSessionAgainstConfig(passwordSession, accessSettings),
@@ -551,6 +856,7 @@ function PriceLookupApp() {
       !effectivePermissions.canViewIphone &&
       effectivePermissions.canViewAndroid
     ) {
+      ensureWholesaleCacheHydrated();
       setHomeModeDirection(1);
       setHomeMode('wholesale');
     } else if (
@@ -566,6 +872,7 @@ function PriceLookupApp() {
     homeMode,
     effectivePermissions.canViewIphone,
     effectivePermissions.canViewAndroid,
+    ensureWholesaleCacheHydrated,
   ]);
 
   // Auto-revoke Staff / Sub-Admin session immediately when Primary Admin changes or deletes password
@@ -575,7 +882,7 @@ function PriceLookupApp() {
     if (isPrimaryAdmin) {
       setActiveSubAdminWriteKey(null);
       setLockNotice(null);
-      if (passwordSession) {
+      if (user && isAuthorizedAdmin && passwordSession) {
         clearStoredPasswordSession();
         setPasswordSession(null);
       }
@@ -807,15 +1114,20 @@ function PriceLookupApp() {
     showToast,
   ]);
 
-  // Local sample fallback ONLY when Firestore (and cache) has no categories yet
-  const fallbackCatalog = useMemo(() => buildLocalFallbackCatalog(), []);
+  // Lazy local sample fallback ONLY when Firestore (and cache) has no categories yet (0ms CPU when real data exists)
   const hasFirestoreData = dbCategories.length > 0;
+  const fallbackCatalog = useMemo(
+    () => (hasFirestoreData ? null : buildLocalFallbackCatalog()),
+    [hasFirestoreData]
+  );
 
   const activeSettings = dbSettings ?? DEFAULT_STORE_SETTINGS;
   const activeCategories = hasFirestoreData
     ? dbCategories
-    : fallbackCatalog.categories;
-  const activeItems = hasFirestoreData ? dbItems : fallbackCatalog.items;
+    : (fallbackCatalog?.categories ?? []);
+  const activeItems = hasFirestoreData
+    ? dbItems
+    : (fallbackCatalog?.items ?? []);
 
   useEffect(() => {
     document.title = APP_HEADER_TITLE;
@@ -946,6 +1258,9 @@ function PriceLookupApp() {
 
   const handleSwitchHomeMode = useCallback(
     (targetMode: 'retail' | 'wholesale') => {
+      if (targetMode === 'wholesale') {
+        ensureWholesaleCacheHydrated();
+      }
       if (homeMode !== targetMode) {
         setHomeModeDirection(targetMode === 'wholesale' ? 1 : -1);
         setHomeMode(targetMode);
@@ -967,7 +1282,7 @@ function PriceLookupApp() {
         window.scrollTo({ top: 0, behavior: 'smooth' });
       }
     },
-    [homeMode]
+    [homeMode, ensureWholesaleCacheHydrated]
   );
 
   // Condition 1: Record when user submits via Enter / Mobile keyboard Search button
@@ -982,7 +1297,6 @@ function PriceLookupApp() {
     const trimmed = searchQuery.trim();
     if (!trimmed) return;
 
-    setDebouncedQuery(trimmed);
     const immediateMatches = searchPriceItems(
       activeItems,
       categoriesMap,
@@ -1056,7 +1370,6 @@ function PriceLookupApp() {
     }
     setActiveCategoryId(null);
     setSearchQuery(model);
-    setDebouncedQuery(model); // Instant display without waiting 150ms
     recordSearchHistory(model, model);
   };
 
@@ -1069,7 +1382,6 @@ function PriceLookupApp() {
   const handleReturnToLanding = () => {
     setRetailLayerDirection(-1);
     setSearchQuery('');
-    setDebouncedQuery('');
     setActiveCategoryId(null);
     recordedQueryRef.current = '';
     if (window.scrollY > 0) {
@@ -1176,39 +1488,112 @@ function PriceLookupApp() {
 
   const handleQuickSave = async (newModelName: string, newPriceRaw: string) => {
     if (!editingTarget) return;
-    const allCategoryItems = dbItems.filter(
-      (it) => it.categoryId === editingTarget.category.id
+    const { item, category } = editingTarget;
+    const allCategoryItems = dbItems.filter((it) => it.categoryId === category.id);
+
+    // 0ms Optimistic update: reflect new price immediately before Firestore round-trip finishes
+    const cleanModel = sanitizeUniformText(newModelName)
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, VALIDATION_LIMITS.MODEL_NAME_MAX);
+    const cleanPriceRaw = normalizePricePortion(newPriceRaw).slice(
+      0,
+      VALIDATION_LIMITS.PRICE_RAW_MAX
     );
-    await quickUpdatePriceItem({
-      item: editingTarget.item,
-      category: editingTarget.category,
-      allCategoryItems,
-      newModelName,
-      newPriceRaw,
-      currentSettings: dbSettings,
-    });
-    setEditingTarget(null);
-    showToast('Đã cập nhật giá thành công');
+    const cleanPrices = splitPriceTiers(cleanPriceRaw);
+
+    if (!cleanModel) {
+      throw new Error('Tên model không được để trống.');
+    }
+    if (!cleanPriceRaw || cleanPrices.length === 0) {
+      throw new Error('Mức giá không được để trống.');
+    }
+
+    const updatedCategoryItems = allCategoryItems.map((it) =>
+      it.id === item.id
+        ? { ...it, modelName: cleanModel, priceRaw: cleanPriceRaw, prices: cleanPrices }
+        : it
+    );
+    const optimisticRawText = syncRawTextOnItemUpdate(
+      category.rawText,
+      item,
+      cleanModel,
+      cleanPriceRaw,
+      updatedCategoryItems
+    );
+    const optimisticCount = Math.min(
+      parseRawPriceTable(optimisticRawText).items.length,
+      VALIDATION_LIMITS.CATEGORY_ITEM_COUNT_MAX
+    );
+    const now = new Date();
+
+    const optimisticHandle = applyOptimisticRetailCategories((prev) =>
+      prev.map((c) =>
+        c.id === category.id
+          ? { ...c, rawText: optimisticRawText, itemCount: optimisticCount, updatedAt: now }
+          : c
+      )
+    );
+
+    try {
+      await quickUpdatePriceItem({
+        item,
+        category,
+        allCategoryItems,
+        newModelName,
+        newPriceRaw,
+        currentSettings: dbSettingsRef.current,
+      });
+      setEditingTarget(null);
+      showToast('Đã cập nhật giá thành công');
+    } catch (err) {
+      optimisticHandle.rollback();
+      throw err;
+    }
   };
 
   const handleQuickDelete = async () => {
     if (!editingTarget) return;
-    const allCategoryItems = dbItems.filter(
-      (it) => it.categoryId === editingTarget.category.id
+    const { item, category } = editingTarget;
+    const allCategoryItems = dbItems.filter((it) => it.categoryId === category.id);
+    const remainingItems = allCategoryItems.filter((it) => it.id !== item.id);
+    const optimisticRawText = syncRawTextOnItemDelete(
+      category.rawText,
+      item,
+      remainingItems
     );
-    await quickDeletePriceItem({
-      item: editingTarget.item,
-      category: editingTarget.category,
-      allCategoryItems,
-      currentSettings: dbSettings,
-    });
-    setEditingTarget(null);
-    showToast('Đã xóa dòng giá thành công');
+    const optimisticCount = Math.min(
+      parseRawPriceTable(optimisticRawText).items.length,
+      VALIDATION_LIMITS.CATEGORY_ITEM_COUNT_MAX
+    );
+    const now = new Date();
+
+    const optimisticHandle = applyOptimisticRetailCategories((prev) =>
+      prev.map((c) =>
+        c.id === category.id
+          ? { ...c, rawText: optimisticRawText, itemCount: optimisticCount, updatedAt: now }
+          : c
+      )
+    );
+
+    try {
+      await quickDeletePriceItem({
+        item,
+        category,
+        allCategoryItems,
+        currentSettings: dbSettingsRef.current,
+      });
+      setEditingTarget(null);
+      showToast('Đã xóa dòng giá thành công');
+    } catch (err) {
+      optimisticHandle.rollback();
+      throw err;
+    }
   };
 
-  // Determine active top-level screen & directional iOS push/pop animation
+  // Instant 0ms boot: never stall returning users on Firebase Auth/Firestore init when local session cache is valid
   const screenKey: 'loading' | 'lock' | 'home' | 'admin' =
-    !authReady || checkingAdmin || !accessSettingsLoaded
+    !accessSettingsLoaded && !isUnlocked
       ? 'loading'
       : !isUnlocked
         ? 'lock'
@@ -1230,7 +1615,7 @@ function PriceLookupApp() {
   const screenDirection = screenDirectionRef.current;
 
   const accessRoleLabel = isPrimaryAdmin
-    ? `Admin chính · ${user?.email ?? ''}`
+    ? `Admin chính · ${user?.email ?? initialPrimaryAdminHint?.email ?? ''}`
     : `Admin phụ · ${
         (sessionValidation.valid ? sessionValidation.subAdmin?.name : undefined) ||
         (passwordSession?.role === 'sub_admin' ? passwordSession.subAdminName : 'Quản lý')
@@ -1255,19 +1640,36 @@ function PriceLookupApp() {
             onSubmitPassword={handleSubmitLockPassword}
           />
         ) : screenKey === 'admin' ? (
-          <AdminDashboard
-            isPrimaryAdmin={isPrimaryAdmin}
-            accessRoleLabel={accessRoleLabel}
-            accessSettings={accessSettings}
-            categories={dbCategories}
-            wholesaleSuppliers={wholesaleSuppliers}
-            settings={dbSettings}
-            hasFirestoreData={hasFirestoreData}
-            initialTab={adminInitialTab}
-            onBackHome={() => navigateTo(false)}
-            onSignOut={handleSignOutAll}
-            onNotify={showToast}
-          />
+          <Suspense
+            fallback={
+              <div className="min-h-screen bg-[#F1F5F9] flex items-center justify-center p-4">
+                <div className="text-sm font-semibold text-slate-600">
+                  Đang mở trang quản trị...
+                </div>
+              </div>
+            }
+          >
+            <AdminDashboard
+              isPrimaryAdmin={isPrimaryAdmin}
+              accessRoleLabel={accessRoleLabel}
+              accessSettings={accessSettings}
+              categories={dbCategories}
+              wholesaleSuppliers={wholesaleSuppliers}
+              settings={dbSettings}
+              hasFirestoreData={hasFirestoreData}
+              initialTab={adminInitialTab}
+              onBackHome={() => navigateTo(false)}
+              onSignOut={handleSignOutAll}
+              onNotify={showToast}
+              onCategoriesMutated={(updater) => {
+                applyOptimisticRetailCategories(updater);
+              }}
+              onSuppliersMutated={(updater) => {
+                applyOptimisticWholesaleSuppliers(updater);
+              }}
+              onSettingsMutated={applyOptimisticStoreSettings}
+            />
+          </Suspense>
         ) : (
           /* --- PUBLIC PRICE LOOKUP ROUTE (SEARCH-FIRST) --- */
           <div className="min-h-screen bg-[#F1F5F9] flex flex-col">
@@ -1316,6 +1718,12 @@ function PriceLookupApp() {
                     {canAdminister && (
                       <button
                         type="button"
+                        onPointerEnter={() => {
+                          void loadAdminDashboardModule();
+                        }}
+                        onTouchStart={() => {
+                          void loadAdminDashboardModule();
+                        }}
                         onClick={() =>
                           navigateTo(true, homeMode === 'wholesale' ? 'wholesale' : 'retail')
                         }
@@ -1448,7 +1856,6 @@ function PriceLookupApp() {
                                 setRetailLayerDirection(-1);
                               }
                               setSearchQuery('');
-                              setDebouncedQuery('');
                               recordedQueryRef.current = '';
                             }
                             searchInputRef.current?.focus();
@@ -1492,6 +1899,7 @@ function PriceLookupApp() {
                     onSearchQueryChange={setWholesaleSearchQuery}
                     submitSignal={wholesaleSubmitSignal}
                     onNotify={showToast}
+                    onOptimisticSuppliersUpdate={applyOptimisticWholesaleSuppliers}
                   />
                 ) : (
                   <SlideTransition

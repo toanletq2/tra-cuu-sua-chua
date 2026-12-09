@@ -61,6 +61,11 @@ interface AdminDashboardProps {
   onBackHome: () => void;
   onSignOut: () => Promise<void> | void;
   onNotify: (msg: string) => void;
+  onCategoriesMutated?: (updater: (prev: Category[]) => Category[]) => void;
+  onSuppliersMutated?: (
+    updater: (prev: WholesaleSupplier[]) => WholesaleSupplier[]
+  ) => void;
+  onSettingsMutated?: (patch: Partial<StoreSettings>) => void;
 }
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
@@ -75,6 +80,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onBackHome,
   onSignOut,
   onNotify,
+  onCategoriesMutated,
+  onSuppliersMutated,
+  onSettingsMutated,
 }) => {
   const [activeTab, setActiveTab] = useState<'retail' | 'wholesale'>(initialTab);
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>('');
@@ -216,10 +224,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       setDraftText(finalText);
     }
     try {
-      const { savedCount } = await saveCategoryPriceTable(
+      const { savedCount, rawText: savedRawText } = await saveCategoryPriceTable(
         selectedCategory.id,
         finalText,
         settings
+      );
+      const now = new Date();
+      onCategoriesMutated?.((prev) =>
+        prev.map((c) =>
+          c.id === selectedCategory.id
+            ? {
+                ...c,
+                rawText: savedRawText,
+                itemCount: savedCount,
+                updatedAt: now,
+              }
+            : c
+        )
       );
       onNotify(`Đã lưu & cập nhật ${savedCount} model cho danh mục "${selectedCategory.name}"`);
     } catch (err) {
@@ -255,6 +276,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         shopName: shopNameInput,
         hotline: hotlineInput,
         zaloFooter: zaloFooterInput,
+      });
+      onSettingsMutated?.({
+        shopName: sanitizeUniformText(shopNameInput).trim() || 'Toàn Quốc 2 Mobile',
+        hotline: sanitizeUniformText(hotlineInput).trim(),
+        zaloFooter: sanitizeUniformText(zaloFooterInput).trim(),
+        updatedAt: new Date(),
       });
       onNotify('Đã cập nhật thông tin cửa hàng');
       setShowStoreSettings(false);
@@ -295,21 +322,58 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setActionError(null);
     try {
       if (editingCategoryId) {
+        const cleanName = sanitizeUniformText(catNameInput).trim();
+        const cleanOrder = Math.max(0, Math.min(999, Math.floor(catOrderInput)));
         await updateCategoryMeta(editingCategoryId, {
           name: catNameInput,
           color: catColorInput,
           sortOrder: catOrderInput,
         });
-        onNotify(`Đã cập nhật danh mục "${catNameInput.trim()}"`);
+        const now = new Date();
+        onCategoriesMutated?.((prev) =>
+          prev
+            .map((c) =>
+              c.id === editingCategoryId
+                ? {
+                    ...c,
+                    name: cleanName,
+                    color: catColorInput,
+                    sortOrder: cleanOrder,
+                    updatedAt: now,
+                  }
+                : c
+            )
+            .sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name, 'vi'))
+        );
+        onNotify(`Đã cập nhật danh mục "${cleanName}"`);
       } else {
+        const cleanName = sanitizeUniformText(catNameInput).trim();
+        const cleanOrder = Math.max(0, Math.min(999, Math.floor(catOrderInput)));
         const newId = await createCategory({
           name: catNameInput,
           color: catColorInput,
           sortOrder: catOrderInput,
         });
+        const now = new Date();
+        onCategoriesMutated?.((prev) =>
+          [
+            ...prev,
+            {
+              id: newId,
+              name: cleanName,
+              color: catColorInput,
+              sortOrder: cleanOrder,
+              rawText: '',
+              itemCount: 0,
+              isPublic: true,
+              createdAt: now,
+              updatedAt: now,
+            },
+          ].sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name, 'vi'))
+        );
         setSelectedCategoryId(newId);
         setDraftText('');
-        onNotify(`Đã tạo danh mục mới "${catNameInput.trim()}"`);
+        onNotify(`Đã tạo danh mục mới "${cleanName}"`);
       }
       setShowAddCategory(false);
       setEditingCategoryId(null);
@@ -325,6 +389,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setActionError(null);
     try {
       await deleteCategoryAndItems(categoryId, settings);
+      onCategoriesMutated?.((prev) => prev.filter((c) => c.id !== categoryId));
       setConfirmDeleteId(null);
       onNotify('Đã xóa danh mục và các dòng giá liên quan');
     } catch (err) {
@@ -565,6 +630,7 @@ Dòng iPhone 12 Series:
           <WholesaleAdminPanel
             suppliers={wholesaleSuppliers}
             onNotify={onNotify}
+            onSuppliersMutated={onSuppliersMutated}
           />
         ) : (
           <div className="space-y-5">

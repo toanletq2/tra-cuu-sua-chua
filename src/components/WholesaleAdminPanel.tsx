@@ -40,11 +40,15 @@ import {
 interface WholesaleAdminPanelProps {
   suppliers: WholesaleSupplier[];
   onNotify: (msg: string) => void;
+  onSuppliersMutated?: (
+    updater: (prev: WholesaleSupplier[]) => WholesaleSupplier[]
+  ) => void;
 }
 
 export const WholesaleAdminPanel: React.FC<WholesaleAdminPanelProps> = ({
   suppliers,
   onNotify,
+  onSuppliersMutated,
 }) => {
   const [selectedSupplierId, setSelectedSupplierId] = useState<string>('');
   const activePartTab: WholesalePartType = 'screen';
@@ -177,9 +181,23 @@ export const WholesaleAdminPanel: React.FC<WholesaleAdminPanelProps> = ({
     }
 
     try {
-      const { savedCount } = await saveWholesaleSupplierPriceSheet(
+      const { savedCount, rawText: savedRawText } = await saveWholesaleSupplierPriceSheet(
         selectedSupplier.id,
         finalText
+      );
+      const now = new Date();
+      onSuppliersMutated?.((prev) =>
+        prev.map((s) =>
+          s.id === selectedSupplier.id
+            ? {
+                ...s,
+                rawText: savedRawText,
+                itemCount: savedCount,
+                screenUpdatedAt: now,
+                updatedAt: now,
+              }
+            : s
+        )
       );
       onNotify(
         `Đã lưu ${savedCount} dòng giá sỉ Màn hình cho "${selectedSupplier.name}"`
@@ -236,21 +254,63 @@ export const WholesaleAdminPanel: React.FC<WholesaleAdminPanelProps> = ({
     setActionError(null);
     try {
       if (editingSupplierId) {
+        const cleanName = sanitizeUniformText(supNameInput).trim();
+        const cleanNote = sanitizeUniformText(supNoteInput).trim();
+        const cleanOrder = Math.max(0, Math.min(999, Math.floor(supOrderInput)));
         await updateWholesaleSupplierMeta(editingSupplierId, {
           name: supNameInput,
           note: supNoteInput,
           sortOrder: supOrderInput,
         });
-        onNotify(`Đã cập nhật nhà cung cấp "${supNameInput.trim()}"`);
+        const now = new Date();
+        onSuppliersMutated?.((prev) =>
+          prev
+            .map((s) =>
+              s.id === editingSupplierId
+                ? {
+                    ...s,
+                    name: cleanName,
+                    note: cleanNote,
+                    sortOrder: cleanOrder,
+                    updatedAt: now,
+                  }
+                : s
+            )
+            .sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name, 'vi'))
+        );
+        onNotify(`Đã cập nhật nhà cung cấp "${cleanName}"`);
       } else {
+        const cleanName = sanitizeUniformText(supNameInput).trim();
+        const cleanNote = sanitizeUniformText(supNoteInput).trim();
+        const cleanOrder = Math.max(0, Math.min(999, Math.floor(supOrderInput)));
         const newId = await createWholesaleSupplier({
           name: supNameInput,
           note: supNoteInput,
           sortOrder: supOrderInput,
         });
+        const now = new Date();
+        onSuppliersMutated?.((prev) =>
+          [
+            ...prev,
+            {
+              id: newId,
+              name: cleanName,
+              note: cleanNote,
+              sortOrder: cleanOrder,
+              rawText: '',
+              itemCount: 0,
+              batteryRawText: '',
+              batteryItemCount: 0,
+              screenUpdatedAt: now,
+              batteryUpdatedAt: null,
+              createdAt: now,
+              updatedAt: now,
+            },
+          ].sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name, 'vi'))
+        );
         setSelectedSupplierId(newId);
         setScreenDraft('');
-        onNotify(`Đã thêm nhà cung cấp "${supNameInput.trim()}"`);
+        onNotify(`Đã thêm nhà cung cấp "${cleanName}"`);
       }
       setShowSupplierForm(false);
       setEditingSupplierId(null);
@@ -268,6 +328,7 @@ export const WholesaleAdminPanel: React.FC<WholesaleAdminPanelProps> = ({
     setActionError(null);
     try {
       await deleteWholesaleSupplierAndItems(supplierId);
+      onSuppliersMutated?.((prev) => prev.filter((s) => s.id !== supplierId));
       setConfirmDeleteId(null);
       onNotify('Đã xóa nhà cung cấp và toàn bộ bảng giá nhập liên quan');
     } catch (err) {

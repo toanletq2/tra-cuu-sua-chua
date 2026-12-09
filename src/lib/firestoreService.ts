@@ -2,7 +2,9 @@ import {
   collection,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
+  getDocsFromServer,
   onSnapshot,
   query,
   serverTimestamp,
@@ -232,13 +234,47 @@ export function subscribePriceItems(
 }
 
 /**
- * One-shot fetch of all public categories (uses getDocs instead of continuous onSnapshot).
+ * Lightweight 1-doc server beacon check for settings/store.
+ * Used when returning from mobile background so iOS Safari/PWA WebSocket hiccups never miss an update.
+ */
+export async function fetchStoreSettingsFromServer(): Promise<StoreSettings | null> {
+  const ref = doc(db, 'settings', 'store');
+  const snap = await getDocFromServer(ref);
+  if (!snap.exists()) {
+    knownStoreSettingsExists = false;
+    return null;
+  }
+  knownStoreSettingsExists = true;
+  const d = snap.data();
+  return {
+    shopName: String(d.shopName || DEFAULT_STORE_SETTINGS.shopName),
+    hotline: String(d.hotline || ''),
+    zaloFooter: String(d.zaloFooter || ''),
+    isPublic: Boolean(d.isPublic),
+    updatedAt: toDateOrNull(d.updatedAt),
+    updatedBy: d.updatedBy ? String(d.updatedBy) : undefined,
+  };
+}
+
+/**
+ * One-shot fetch of all public categories.
+ * Always prefers server snapshot (getDocsFromServer) so realtime version bumps never read stale IndexedDB cache;
+ * falls back to local IndexedDB cache only when the device is offline.
  */
 export async function fetchCategoriesOnce(): Promise<Category[]> {
   const path = 'categories';
   try {
     const q = query(collection(db, path), where('isPublic', '==', true));
-    const snapshot = await getDocs(q);
+    let snapshot;
+    try {
+      snapshot = await getDocsFromServer(q);
+    } catch (serverErr) {
+      if (isFirestoreOfflineError(serverErr)) {
+        snapshot = await getDocs(q);
+      } else {
+        throw serverErr;
+      }
+    }
     const list: Category[] = snapshot.docs.map((d) => {
       const data = d.data();
       return {
@@ -262,13 +298,22 @@ export async function fetchCategoriesOnce(): Promise<Category[]> {
 }
 
 /**
- * One-shot fetch of all public priceItems (uses getDocs instead of continuous onSnapshot).
+ * One-shot fetch of all public priceItems (legacy fallback only).
  */
 export async function fetchPriceItemsOnce(): Promise<PriceItem[]> {
   const path = 'priceItems';
   try {
     const q = query(collection(db, path), where('isPublic', '==', true));
-    const snapshot = await getDocs(q);
+    let snapshot;
+    try {
+      snapshot = await getDocsFromServer(q);
+    } catch (serverErr) {
+      if (isFirestoreOfflineError(serverErr)) {
+        snapshot = await getDocs(q);
+      } else {
+        throw serverErr;
+      }
+    }
     const list: PriceItem[] = snapshot.docs.map((d) => {
       const data = d.data();
       return {
@@ -501,7 +546,7 @@ export async function saveCategoryPriceTable(
   categoryId: string,
   rawText: string,
   currentSettings: StoreSettings | null
-): Promise<{ savedCount: number }> {
+): Promise<{ savedCount: number; rawText: string }> {
   const uid = requireAdminUid();
   const clampedRawText = rawText.slice(0, VALIDATION_LIMITS.CATEGORY_RAW_TEXT_MAX);
   const parsed = parseRawPriceTable(clampedRawText);
@@ -520,7 +565,7 @@ export async function saveCategoryPriceTable(
     await batch.commit();
     knownStoreSettingsExists = true;
 
-    return { savedCount: parsed.items.length };
+    return { savedCount: parsed.items.length, rawText: clampedRawText };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }

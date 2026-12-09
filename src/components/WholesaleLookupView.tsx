@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence } from 'motion/react';
 import {
   ArrowLeft,
@@ -35,7 +35,11 @@ import {
   buildWholesaleComparisonCards,
   calculateCustomerPriceFromWholesale,
   formatCustomerQuoteForCopy,
+  formatWholesaleEntriesToPriceRaw,
   groupComparisonCardsByModel,
+  parseWholesaleRawTable,
+  syncWholesaleRawTextOnDelete,
+  syncWholesaleRawTextOnUpsert,
   WholesaleComparisonCardData,
   WholesaleModelAccordionGroup,
   WholesaleSupplierQuoteRow,
@@ -52,7 +56,6 @@ import {
 import { ExpandCollapse, SlideTransition } from './PageTransition';
 import { WholesaleQuickEditModal } from './WholesaleQuickEditModal';
 
-const DEBOUNCE_MS = 150;
 const HISTORY_IDLE_SAVE_MS = 1500;
 const PAGE_SIZE = 40;
 
@@ -611,6 +614,9 @@ interface WholesaleLookupViewProps {
   onSearchQueryChange: (nextVal: string) => void;
   submitSignal: number;
   onNotify: (msg: string) => void;
+  onOptimisticSuppliersUpdate?: (
+    updater: (prev: WholesaleSupplier[]) => WholesaleSupplier[]
+  ) => { rollback: () => void };
 }
 
 export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
@@ -624,8 +630,10 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
   onSearchQueryChange,
   submitSignal,
   onNotify,
+  onOptimisticSuppliersUpdate,
 }) => {
-  const [debouncedQuery, setDebouncedQuery] = useState(searchQuery);
+  // Instant frame-level deferred search (replaces 150ms debounce lag)
+  const debouncedQuery = useDeferredValue(searchQuery);
   const activePartType: WholesalePartType = 'screen';
   const [selectedBrand, setSelectedBrand] = useState<WholesaleBrand | null>(null);
   const [selectedGradeFilter, setSelectedGradeFilter] = useState<'all' | ScreenGrade>('all');
@@ -646,14 +654,8 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
 
   useEffect(() => {
     if (!searchQuery.trim()) {
-      setDebouncedQuery('');
       recordedQueryRef.current = '';
-      return;
     }
-    const timer = window.setTimeout(() => {
-      setDebouncedQuery(searchQuery);
-    }, DEBOUNCE_MS);
-    return () => window.clearTimeout(timer);
   }, [searchQuery]);
 
   useEffect(() => {
@@ -890,7 +892,6 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
   const handleReturnToBrandGrid = () => {
     setLayerDirection(-1);
     onSearchQueryChange('');
-    setDebouncedQuery('');
     setSelectedBrand(null);
     setExpandedKeys(new Set());
     recordedQueryRef.current = '';
@@ -907,7 +908,6 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
     setRecentSearches((prev) => saveWholesaleRecentSearchTerm(prev, cleanTerm));
     setSelectedBrand(null);
     onSearchQueryChange(cleanTerm);
-    setDebouncedQuery(cleanTerm);
   };
 
   const handleClearRecentSearches = () => {
@@ -1005,23 +1005,42 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
       modelGroup.sharedModels.length > 1
         ? modelGroup.sharedModels.join(' / ')
         : modelGroup.primaryTitle;
+    const primaryModel = modelGroup.sharedModels[0] || modelGroup.primaryTitle;
+    const sharedModels =
+      modelGroup.sharedModels.length > 0
+        ? modelGroup.sharedModels
+        : [modelGroup.primaryTitle];
 
-    await quickUpsertWholesaleItem({
-      supplier: payload.supplier,
-      partType: payload.partType,
-      existingItem: payload.existingItem,
-      allSupplierPartItems,
-      brand: modelGroup.brand,
-      brands: modelGroup.brands,
-      primaryModel: modelGroup.sharedModels[0] || modelGroup.primaryTitle,
-      displayModel,
-      sharedModels:
-        modelGroup.sharedModels.length > 0
-          ? modelGroup.sharedModels
-          : [modelGroup.primaryTitle],
-      groupName: modelGroup.brand,
-      entries: payload.entries,
+    // 0ms optimistic update: immediately reflect new price & "Rẻ nhất" shift before network finishes
+    const optimisticPriceRaw = formatWholesaleEntriesToPriceRaw(
+      payload.entries,
+      payload.partType
+    );
+    const optimisticRawText = syncWholesaleRawTextOnUpsert({
+      rawText: payload.supplier.rawText,
+      targetItem: payload.existingItem,
+      displayModel: payload.existingItem ? payload.existingItem.displayModel : displayModel,
+      primaryModel: payload.existingItem ? payload.existingItem.primaryModel : primaryModel,
+      sharedModels: payload.existingItem ? payload.existingItem.sharedModels : sharedModels,
+      brand: payload.existingItem ? payload.existingItem.brand : modelGroup.brand,
+      priceRaw: optimisticPriceRaw,
     });
+    const optimisticCount = parseWholesaleRawTable(optimisticRawText, 'screen').items.length;
+    const now = new Date();
+
+    const optimisticHandle = onOptimisticSuppliersUpdate?.((prev) =>
+      prev.map((s) =>
+        s.id === payload.supplier.id
+          ? {
+              ...s,
+              rawText: optimisticRawText,
+              itemCount: optimisticCount,
+              screenUpdatedAt: now,
+              updatedAt: now,
+            }
+          : s
+      )
+    );
 
     // Keep the edited model expanded so Admin immediately sees the updated price & "Rẻ nhất" shift
     setExpandedKeys((prev) => {
@@ -1029,8 +1048,27 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
       next.add(modelGroup.key);
       return next;
     });
-    setQuickEditTarget(null);
-    onNotify('Đã cập nhật giá sỉ');
+
+    try {
+      await quickUpsertWholesaleItem({
+        supplier: payload.supplier,
+        partType: payload.partType,
+        existingItem: payload.existingItem,
+        allSupplierPartItems,
+        brand: modelGroup.brand,
+        brands: modelGroup.brands,
+        primaryModel,
+        displayModel,
+        sharedModels,
+        groupName: modelGroup.brand,
+        entries: payload.entries,
+      });
+      setQuickEditTarget(null);
+      onNotify('Đã cập nhật giá màn hình');
+    } catch (err) {
+      optimisticHandle?.rollback();
+      throw err;
+    }
   };
 
   const handleDeleteQuickEdit = async (payload: {
@@ -1045,14 +1083,39 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
         (it.partType === 'battery' ? 'battery' : 'screen') === partType
     );
 
-    await quickDeleteWholesaleItem({
-      supplier: payload.supplier,
-      item: payload.item,
-      allSupplierPartItems,
-    });
+    const optimisticRawText = syncWholesaleRawTextOnDelete(
+      payload.supplier.rawText,
+      payload.item
+    );
+    const optimisticCount = parseWholesaleRawTable(optimisticRawText, 'screen').items.length;
+    const now = new Date();
 
-    setQuickEditTarget(null);
-    onNotify('Đã xóa mã khỏi nhà cung cấp');
+    const optimisticHandle = onOptimisticSuppliersUpdate?.((prev) =>
+      prev.map((s) =>
+        s.id === payload.supplier.id
+          ? {
+              ...s,
+              rawText: optimisticRawText,
+              itemCount: optimisticCount,
+              screenUpdatedAt: now,
+              updatedAt: now,
+            }
+          : s
+      )
+    );
+
+    try {
+      await quickDeleteWholesaleItem({
+        supplier: payload.supplier,
+        item: payload.item,
+        allSupplierPartItems,
+      });
+      setQuickEditTarget(null);
+      onNotify('Đã xóa mã khỏi nhà cung cấp');
+    } catch (err) {
+      optimisticHandle?.rollback();
+      throw err;
+    }
   };
 
   // Handle Enter / Mobile Search button submitted from the unified header search form
@@ -1061,7 +1124,6 @@ export const WholesaleLookupView: React.FC<WholesaleLookupViewProps> = ({
     lastHandledSubmitRef.current = submitSignal;
 
     const trimmed = searchQuery.trim();
-    setDebouncedQuery(searchQuery);
 
     if (trimmed) {
       const matchedCards = buildWholesaleComparisonCards(

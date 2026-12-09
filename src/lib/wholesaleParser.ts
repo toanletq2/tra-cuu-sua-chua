@@ -1019,6 +1019,42 @@ function expandWholesaleQueryTokens(rawQuery: string): string[] {
  * Search wholesale items across all suppliers and merge compatible/shared models
  * into 1 unified comparison card per (partType + model family), grouped by grade and sorted lowest price first.
  */
+interface IndexedWholesaleSearchMeta {
+  searchable: string;
+  words: string[];
+  sharedNorms: string[];
+}
+
+const wholesaleSearchIndexCache = new WeakMap<
+  WholesaleItem,
+  IndexedWholesaleSearchMeta
+>();
+
+function getWholesaleSearchMeta(item: WholesaleItem): IndexedWholesaleSearchMeta {
+  const cached = wholesaleSearchIndexCache.get(item);
+  if (cached) return cached;
+
+  const searchable = normalizeText(
+    [
+      item.displayModel,
+      ...item.sharedModels,
+      item.brand,
+      ...item.brands,
+      item.groupName,
+      ...item.entries.map((e) => e.label),
+    ].join(' ')
+  );
+  const words = searchable
+    .replace(/[/-]/g, ' ')
+    .split(/\s+/)
+    .filter(Boolean);
+  const sharedNorms = item.sharedModels.map((m) => normalizeText(m));
+
+  const indexed: IndexedWholesaleSearchMeta = { searchable, words, sharedNorms };
+  wholesaleSearchIndexCache.set(item, indexed);
+  return indexed;
+}
+
 export function buildWholesaleComparisonCards(
   items: WholesaleItem[],
   suppliersMap: Map<string, WholesaleSupplier>,
@@ -1052,21 +1088,8 @@ export function buildWholesaleComparisonCards(
       continue;
     }
 
-    // Index ALL shared models + displayModel + brand + groupName + grade labels
-    const searchable = normalizeText(
-      [
-        item.displayModel,
-        ...item.sharedModels,
-        item.brand,
-        ...item.brands,
-        item.groupName,
-        ...item.entries.map((e) => e.label),
-      ].join(' ')
-    );
-    const words = searchable
-      .replace(/[/-]/g, ' ')
-      .split(/\s+/)
-      .filter(Boolean);
+    // WeakMap-cached normalized tokens for sub-millisecond search
+    const { searchable, words, sharedNorms } = getWholesaleSearchMeta(item);
 
     let ok = true;
     let score = 0;
@@ -1089,9 +1112,9 @@ export function buildWholesaleComparisonCards(
 
     // Bonus for tight match against any sharedModel
     const joinedQuery = tokens.join(' ');
-    if (item.sharedModels.some((m) => normalizeText(m) === joinedQuery)) {
+    if (sharedNorms.some((m) => m === joinedQuery)) {
       score += 80;
-    } else if (item.sharedModels.some((m) => normalizeText(m).includes(joinedQuery))) {
+    } else if (sharedNorms.some((m) => m.includes(joinedQuery))) {
       score += 35;
     }
 

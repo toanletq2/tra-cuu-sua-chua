@@ -15,6 +15,65 @@ export const CATALOG_CACHE_KEY = 'pricecheck_catalog_cache_v1';
 export const WHOLESALE_CACHE_KEY = 'pricecheck_wholesale_cache_v1';
 export const ACCESS_CONFIG_CACHE_KEY = 'pricecheck_access_config_cache_v1';
 const ADMIN_UID_CACHE_KEY = 'pricecheck_admin_uid_cache_v1';
+const ADMIN_HINT_CACHE_KEY = 'pricecheck_admin_hint_v1';
+const SYNC_CHANNEL_NAME = 'tq2_price_sync_v1';
+
+export type CrossTabSyncTopic = 'retail' | 'wholesale' | 'access' | 'settings';
+
+let sharedSyncChannel: BroadcastChannel | null = null;
+
+function getSyncChannel(): BroadcastChannel | null {
+  if (typeof window === 'undefined' || typeof BroadcastChannel === 'undefined') {
+    return null;
+  }
+  if (!sharedSyncChannel) {
+    try {
+      sharedSyncChannel = new BroadcastChannel(SYNC_CHANNEL_NAME);
+    } catch {
+      return null;
+    }
+  }
+  return sharedSyncChannel;
+}
+
+/**
+ * Broadcast instant 0ms cross-tab cache update notifications (0 Firestore reads).
+ */
+export function broadcastCacheSync(topic: CrossTabSyncTopic): void {
+  const ch = getSyncChannel();
+  if (!ch) return;
+  try {
+    ch.postMessage({ topic, at: Date.now() });
+  } catch {
+    // Ignore channel errors
+  }
+}
+
+/**
+ * Subscribe to instant 0ms cross-tab cache sync notifications.
+ */
+export function subscribeCacheSync(
+  onTopic: (topic: CrossTabSyncTopic) => void
+): () => void {
+  if (typeof window === 'undefined' || typeof BroadcastChannel === 'undefined') {
+    return () => {};
+  }
+  let ch: BroadcastChannel | null = null;
+  try {
+    ch = new BroadcastChannel(SYNC_CHANNEL_NAME);
+    const handler = (event: MessageEvent<{ topic?: CrossTabSyncTopic }>) => {
+      const topic = event.data?.topic;
+      if (topic) onTopic(topic);
+    };
+    ch.addEventListener('message', handler);
+    return () => {
+      ch?.removeEventListener('message', handler);
+      ch?.close();
+    };
+  } catch {
+    return () => {};
+  }
+}
 
 interface SerializedCatalogCache {
   settings: (Omit<StoreSettings, 'updatedAt'> & { updatedAt: string | null }) | null;
@@ -126,8 +185,8 @@ export function derivePriceItemsFromCategories(categories: Category[]): PriceIte
 }
 
 /**
- * Pure client-side derivation of all WholesaleItems from WholesaleSupplier documents' rawText & batteryRawText.
- * Eliminates thousands of Firestore wholesaleItems reads while staying 100% identical to parsed data.
+ * Pure client-side derivation of all WholesaleItems from WholesaleSupplier documents' screen rawText.
+ * Skips unused batteryRawText to cut startup & sync CPU in half.
  */
 export function deriveWholesaleItemsFromSuppliers(
   suppliers: WholesaleSupplier[]
@@ -152,29 +211,6 @@ export function deriveWholesaleItemsFromSuppliers(
           sortOrder: idx,
           createdAt: sup.createdAt ?? null,
           updatedAt: sup.screenUpdatedAt ?? sup.updatedAt ?? null,
-          updatedBy: sup.updatedBy,
-        });
-      });
-    }
-
-    if (sup.batteryRawText && sup.batteryRawText.trim()) {
-      const parsedBatteries = parseWholesaleRawTable(sup.batteryRawText, 'battery');
-      parsedBatteries.items.forEach((line, idx) => {
-        result.push({
-          id: `${sup.id}_bat_${idx}`,
-          supplierId: sup.id,
-          partType: 'battery',
-          brand: line.brand,
-          brands: line.brands,
-          primaryModel: line.primaryModel,
-          displayModel: line.displayModel,
-          sharedModels: line.sharedModels,
-          groupName: line.groupName,
-          priceRaw: line.priceRaw,
-          entries: line.entries,
-          sortOrder: idx,
-          createdAt: sup.createdAt ?? null,
-          updatedAt: sup.batteryUpdatedAt ?? sup.updatedAt ?? null,
           updatedBy: sup.updatedBy,
         });
       });
@@ -298,6 +334,7 @@ export function saveCatalogCache(data: {
       cachedAt: Date.now(),
     };
     window.localStorage.setItem(CATALOG_CACHE_KEY, JSON.stringify(payload));
+    broadcastCacheSync('retail');
   } catch {
     // Ignore storage quota or private-mode errors safely
   }
@@ -416,6 +453,7 @@ export function saveWholesaleCache(data: {
       cachedAt: Date.now(),
     };
     window.localStorage.setItem(WHOLESALE_CACHE_KEY, JSON.stringify(payload));
+    broadcastCacheSync('wholesale');
   } catch {
     // Ignore storage quota or private-mode errors safely
   }
@@ -462,6 +500,7 @@ export function saveAccessSettingsCache(config: AccessSettingsConfig): void {
       cachedAt: Date.now(),
     };
     window.localStorage.setItem(ACCESS_CONFIG_CACHE_KEY, JSON.stringify(payload));
+    broadcastCacheSync('access');
   } catch {
     // Ignore storage errors
   }
@@ -501,6 +540,42 @@ export function clearAdminUidCache(): void {
   if (typeof window === 'undefined') return;
   try {
     window.localStorage.removeItem(ADMIN_UID_CACHE_KEY);
+    window.localStorage.removeItem(ADMIN_HINT_CACHE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+/**
+ * Lightweight hint indicating this browser had a verified Primary Admin Google session.
+ * Enables 0ms instant boot into lookup view while Firebase Auth verifies silently in background.
+ */
+export function loadPrimaryAdminHint(): { email: string } | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(ADMIN_HINT_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { email?: string; ok?: boolean };
+    if (parsed?.ok && typeof parsed.email === 'string') {
+      return { email: parsed.email };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function savePrimaryAdminHint(email: string | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (!email) {
+      window.localStorage.removeItem(ADMIN_HINT_CACHE_KEY);
+      return;
+    }
+    window.localStorage.setItem(
+      ADMIN_HINT_CACHE_KEY,
+      JSON.stringify({ ok: true, email, cachedAt: Date.now() })
+    );
   } catch {
     // Ignore storage errors
   }

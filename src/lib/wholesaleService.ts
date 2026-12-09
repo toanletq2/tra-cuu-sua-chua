@@ -3,6 +3,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  getDocsFromServer,
   onSnapshot,
   query,
   serverTimestamp,
@@ -22,7 +23,12 @@ import {
 import { requireWriteActorId } from './accessService';
 import { deriveWholesaleItemsFromSuppliers } from './cache';
 import { DEFAULT_STORE_SETTINGS } from './defaultData';
-import { db, handleFirestoreError, OperationType } from './firebase';
+import {
+  db,
+  handleFirestoreError,
+  isFirestoreOfflineError,
+  OperationType,
+} from './firebase';
 import {
   isKnownStoreSettingsExists,
   markStoreSettingsExists,
@@ -187,13 +193,24 @@ export function subscribeWholesaleItems(
 }
 
 /**
- * One-shot fetch of all wholesale suppliers (uses getDocs instead of continuous onSnapshot).
+ * One-shot fetch of all wholesale suppliers.
+ * Prefers server snapshot (getDocsFromServer) so realtime price updates never read stale IndexedDB cache;
+ * falls back to local cache only when offline.
  */
 export async function fetchWholesaleSuppliersOnce(): Promise<WholesaleSupplier[]> {
   const path = 'wholesaleSuppliers';
   try {
     const q = query(collection(db, path), where('sortOrder', '>=', 0));
-    const snapshot = await getDocs(q);
+    let snapshot;
+    try {
+      snapshot = await getDocsFromServer(q);
+    } catch (serverErr) {
+      if (isFirestoreOfflineError(serverErr)) {
+        snapshot = await getDocs(q);
+      } else {
+        throw serverErr;
+      }
+    }
     const list: WholesaleSupplier[] = snapshot.docs.map((d) => {
       const data = d.data();
       const updatedAt = toDateOrNull(data.updatedAt);
@@ -221,13 +238,22 @@ export async function fetchWholesaleSuppliersOnce(): Promise<WholesaleSupplier[]
 }
 
 /**
- * One-shot fetch of all wholesale items (uses getDocs instead of continuous onSnapshot).
+ * One-shot fetch of all wholesale items (legacy fallback only).
  */
 export async function fetchWholesaleItemsOnce(): Promise<WholesaleItem[]> {
   const path = 'wholesaleItems';
   try {
     const q = query(collection(db, path), where('sortOrder', '>=', 0));
-    const snapshot = await getDocs(q);
+    let snapshot;
+    try {
+      snapshot = await getDocsFromServer(q);
+    } catch (serverErr) {
+      if (isFirestoreOfflineError(serverErr)) {
+        snapshot = await getDocs(q);
+      } else {
+        throw serverErr;
+      }
+    }
     const list: WholesaleItem[] = snapshot.docs.map((d) => {
       const data = d.data();
       const rawEntries = Array.isArray(data.entries) ? data.entries : [];
@@ -285,9 +311,7 @@ export async function fetchWholesaleCatalogOnce(): Promise<{
 }> {
   const suppliers = await fetchWholesaleSuppliersOnce();
   const hasMissingRawText = suppliers.some(
-    (s) =>
-      (s.itemCount > 0 && (!s.rawText || !s.rawText.trim())) ||
-      (s.batteryItemCount > 0 && (!s.batteryRawText || !s.batteryRawText.trim()))
+    (s) => s.itemCount > 0 && (!s.rawText || !s.rawText.trim())
   );
   const items = hasMissingRawText
     ? await fetchWholesaleItemsOnce()
@@ -402,7 +426,7 @@ export async function saveWholesaleSupplierSheetByPartType(
   supplierId: string,
   partType: WholesalePartType,
   rawText: string
-): Promise<{ savedCount: number }> {
+): Promise<{ savedCount: number; rawText: string }> {
   const uid = requireAdminUid();
   const clampedRawText = sanitizeUniformText(rawText).slice(
     0,
@@ -439,7 +463,7 @@ export async function saveWholesaleSupplierSheetByPartType(
     await batch.commit();
     markStoreSettingsExists(true);
 
-    return { savedCount: parsed.items.length };
+    return { savedCount: parsed.items.length, rawText: clampedRawText };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
   }
@@ -448,14 +472,14 @@ export async function saveWholesaleSupplierSheetByPartType(
 export async function saveWholesaleSupplierPriceSheet(
   supplierId: string,
   rawText: string
-): Promise<{ savedCount: number }> {
+): Promise<{ savedCount: number; rawText: string }> {
   return saveWholesaleSupplierSheetByPartType(supplierId, 'screen', rawText);
 }
 
 export async function saveWholesaleSupplierBatterySheet(
   supplierId: string,
   batteryRawText: string
-): Promise<{ savedCount: number }> {
+): Promise<{ savedCount: number; rawText: string }> {
   return saveWholesaleSupplierSheetByPartType(supplierId, 'battery', batteryRawText);
 }
 
